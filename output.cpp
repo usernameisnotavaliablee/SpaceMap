@@ -3,8 +3,18 @@
 #include <sstream>
 #include <iomanip>
 #include <fstream>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 
 bool enable_ansi_colors() {
+#ifdef __APPLE__
+    const char* term = std::getenv("TERM");
+    return isatty(STDOUT_FILENO) && (!term || std::strcmp(term, "dumb") != 0);
+#else
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     if (hOut == INVALID_HANDLE_VALUE) return false;
     DWORD mode = 0;
@@ -14,6 +24,7 @@ bool enable_ansi_colors() {
     DWORD check = 0;
     GetConsoleMode(hOut, &check);
     return (check & 0x0004) != 0;
+#endif
 }
 
 std::string color_for_size(long long bytes, bool ansi) {
@@ -152,15 +163,7 @@ void print_text_report(
     const std::vector<std::wstring>& skipped_dirs,
     const std::vector<std::wstring>& error_dirs) {
 
-    // ⑤ Get terminal width for dynamic sizing
-    int console_w = 120;
-    {
-        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-        CONSOLE_SCREEN_BUFFER_INFO info;
-        if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &info)) {
-            console_w = info.srWindow.Right - info.srWindow.Left + 1;
-        }
-    }
+    int console_w = console_width(120);
     int sep_width = console_w > 4 ? console_w - 4 : 76;
     long long threshold = 5LL * 1024 * 1024; // 5MB
 
@@ -176,7 +179,6 @@ void print_text_report(
     std::vector<DirEntry> display_folders;
     std::vector<DirEntry> small_folders;
     long long small_total = 0;
-    unsigned long long small_files = 0;
 
     for (size_t i = 0; i < folders.size(); i++) {
         long long fsize = folders[i].size.load(std::memory_order_relaxed);
@@ -184,35 +186,27 @@ void print_text_report(
         if (!show_all && (fsize == 0 || (hide_small && fsize < threshold))) {
             small_folders.push_back(folders[i]);
             small_total += fsize;
-            small_files += folders[i].files.load(std::memory_order_relaxed);
         } else {
             display_folders.push_back(folders[i]);
         }
     }
 
-    // Calculate max name width (from all visible folders)
-    size_t name_w = 0;
-    for (size_t i = 0; i < display_folders.size(); i++) {
-        if (display_folders[i].name.size() > name_w) name_w = display_folders[i].name.size();
+    // Two spaces at either edge, plus size, percentage and column gutters.
+    int name_w = 20;
+    long long max_size = 0;
+    for (const auto& folder : display_folders) {
+        name_w = std::max(name_w, display_width(folder.name));
+        max_size = std::max(max_size, folder.size.load(std::memory_order_relaxed));
     }
-    if (!hide_small) {
-        for (size_t i = 0; i < small_folders.size(); i++) {
-            if (small_folders[i].name.size() > name_w) name_w = small_folders[i].name.size();
-        }
-    }
-    if (name_w < 20) name_w = 20;
-
-    // ⑤ Dynamic bar width based on terminal and name width
-    int bar_max = console_w > (int)name_w + 30 ? console_w - (int)name_w - 22 : 20;
-    if (bar_max > 60) bar_max = 60;
-    if (bar_max < 10) bar_max = 10;
+    name_w = std::min(name_w, std::max(10, console_w - 36));
+    int bar_max = std::max(1, std::min(60, console_w - name_w - 26));
 
     // Header
     out << "\n";
     if (ansi) {
-        out << "  \x1b[1;36m" << ws2s(target) << "\x1b[0m\n";
+        out << "  \x1b[1;36m" << ws2s(display_text(target)) << "\x1b[0m\n";
     } else {
-        out << "  " << ws2s(target) << "\n";
+        out << "  " << ws2s(display_text(target)) << "\n";
     }
 
     // Stats line
@@ -244,8 +238,6 @@ void print_text_report(
             << "  Bar\n";
     }
 
-    long long max_size = display_folders.empty() ? 1 : display_folders[0].size.load(std::memory_order_relaxed);
-
     for (size_t i = 0; i < display_folders.size(); i++) {
         long long dsize = display_folders[i].size.load(std::memory_order_relaxed);
         double pct = total_size > 0 ? (double)dsize / total_size * 100.0 : 0.0;
@@ -254,12 +246,8 @@ void print_text_report(
         std::string clr = color_for_size(dsize, ansi);
         std::string rst = ansi ? "\x1b[0m" : "";
 
-        std::string name_str = ws2s(display_folders[i].name);
-        // ⑨ Truncate long names for text report
-        if (name_str.size() > (size_t)(name_w + 10)) {
-            name_str = name_str.substr(0, name_w + 7) + "...";
-        }
-        out << "  " << clr << std::left << std::setw(name_w) << name_str << rst
+        std::wstring name = fit_columns(display_text(display_folders[i].name), name_w);
+        out << "  " << clr << ws2s(name) << std::string(name_w - display_width(name), ' ') << rst
             << "  " << std::right << std::setw(10) << fmt_size(dsize)
             << "  " << bar
             << "  " << std::fixed << std::setprecision(1) << std::setw(5) << pct << "%"
@@ -313,27 +301,31 @@ void print_text_report(
         }
 
         // ③ Convert target once outside the loop
-        std::string target_str = ws2s(target);
+#ifndef _WIN32
+        std::wstring prefix = target;
+        if (!prefix.empty() && prefix.back() != L'/') prefix += L'/';
+#endif
 
         for (size_t i = 0; i < top_files.size(); i++) {
-            std::string path_str = ws2s(top_files[i].path);
-            // Strip \\?\ prefix
-            if (path_str.find("\\\\?\\") == 0) {
-                path_str = path_str.substr(4);
+            std::wstring path = top_files[i].path;
+#ifdef _WIN32
+            if (path.find(L"\\\\?\\") == 0) path.erase(0, 4);
+            if (path.find(target) == 0) {
+                path.erase(0, target.size());
+                if (!path.empty() && (path[0] == L'\\' || path[0] == L'/')) path.erase(0, 1);
             }
-            // Show relative path from target
-            if (path_str.find(target_str) == 0) {
-                path_str = path_str.substr(target_str.size());
-                if (!path_str.empty() && (path_str[0] == '\\' || path_str[0] == '/')) {
-                    path_str = path_str.substr(1);
-                }
-            }
+#else
+            if (path.find(prefix) == 0) path.erase(0, prefix.size());
+#endif
+            path = display_text(std::move(path));
+            int path_w = std::max(1, std::min(50, console_w - 22));
+            int padding = std::max(0, path_w - display_width(path));
 
             std::string clr = color_for_size(top_files[i].size, ansi);
             std::string rst = ansi ? "\x1b[0m" : "";
 
             out << "  " << std::right << std::setw(3) << (i + 1) << ".  "
-                << clr << std::left << std::setw(50) << path_str << rst
+                << clr << ws2s(path) << std::string(padding, ' ') << rst
                 << "  " << std::right << std::setw(10) << fmt_size(top_files[i].size)
                 << "\n";
         }
@@ -349,7 +341,7 @@ void print_text_report(
             out << "  Skipped Directories (" << skipped_dirs.size() << ")\n";
         }
         for (size_t i = 0; i < skipped_dirs.size(); i++) {
-            std::string dir_str = ws2s(skipped_dirs[i]);
+            std::string dir_str = ws2s(display_text(skipped_dirs[i]));
             // Strip \\?\ prefix
             if (dir_str.find("\\\\?\\") == 0) {
                 dir_str = dir_str.substr(4);
@@ -372,7 +364,7 @@ void print_text_report(
             out << "  Error Directories (" << error_dirs.size() << ")\n";
         }
         for (size_t i = 0; i < error_dirs.size(); i++) {
-            std::string dir_str = ws2s(error_dirs[i]);
+            std::string dir_str = ws2s(display_text(error_dirs[i]));
             // Strip \\?\ prefix
             if (dir_str.find("\\\\?\\") == 0) {
                 dir_str = dir_str.substr(4);

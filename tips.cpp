@@ -1,5 +1,5 @@
 #include "tips.h"
-#include <Windows.h>
+#include <chrono>
 #include <cstdlib>
 
 // 贴士池:用法(tip:) + 冷知识(冷芝士) + 冷笑话
@@ -10,18 +10,25 @@ static const char* TIPS[] = {
     "tip:map -i 进入 TUI 交互模式,像 ncdu 一样上下浏览、回车进目录 ",
     "tip:map -t 20 列出最大的 20 个文件,揪出占空间的元凶 ",
     "tip:map -a 显示全部文件夹(含被折叠的小目录和 0B 目录) ",
-    "tip:map -j 输出 JSON,配合 -o result.json 可写入文件做后续分析 ",
+    "tip:map -o result.txt 可把扫描报告写入文件 ",
     "tip:map -s name 按名称排序,map -s size 按大小排序(默认按大小) ",
     "tip:map -v 查看到底跳过了哪些目录、哪些目录读取出错 ",
     "tip:map -w 8 手动指定扫描线程数,默认会按 CPU 自动选择 ",
+#ifdef _WIN32
     "tip:把 map.exe 丢进 C:\\Windows,之后在任何路径敲 map 就能用 ",
     "tip:扫描 NTFS 卷根目录(如 map C:\\)会自动走 MFT 直读,快到飞起 ",
+#else
+    "tip:在目标文件夹打开终端,输入 map 就能扫描当前目录 ",
+    "tip:在交互模式按 A 可以展开或隐藏小目录 ",
+#endif
     "tip:TUI 里按 T 看大文件,按 S 切换排序,按 Q 或 ESC 退出 ",
-    "tip:TUI 里按退格返回上级目录,能一路退到盘符根 ",
+    "tip:TUI 里按退格返回上级目录,能一路退到根目录 ",
+#ifdef _WIN32
     "tip:直接双击 map.exe 扫描完会等你,按 i 就能进交互模式 ",
+#endif
     "tip:--no-color 关闭颜色,方便把输出重定向到文件或日志 ",
     "tip:0B 目录默认隐藏；当大部分子目录都很大时,小目录会自动折叠 ",
-    "tip:.开头的目录(.git/.cache)在 Windows 上是普通目录,会被正常统计 ",
+    "tip:.开头的目录(.git/.cache)也会被正常统计 ",
     "tip:-a 的结果有 3 分钟缓存,反复查看同一目录时秒出 ",
 	"这是一个tip",
     // ---- 磁盘 / 文件系统冷知识 ----
@@ -66,12 +73,7 @@ const char* tip_at(int index) {
 
 int tips_random_start() {
     if (TIPS_N == 0) return 0;
-    LARGE_INTEGER li;
-    unsigned long long seed = (unsigned long long)GetTickCount();
-    if (QueryPerformanceCounter(&li)) {
-        seed ^= (unsigned long long)li.QuadPart;
-    }
-    srand((unsigned int)seed);
+    srand((unsigned int)std::chrono::steady_clock::now().time_since_epoch().count());
     // Fisher-Yates 洗牌
     for (int i = TIPS_N - 1; i > 0; i--) {
         int j = rand() % (i + 1);

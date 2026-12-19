@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <iostream>
 #include <thread>
+#include <cwchar>
 #include <unordered_map>
 #ifdef __APPLE__
 #include <sys/ioctl.h>
@@ -276,6 +277,11 @@ ScanResult get_dir_size(const std::wstring& root, int top_n) {
 // 估算一个 Unicode 码点的终端显示宽度（CJK/全角/emoji 记 2 列，其余记 1 列）
 static int cp_width(unsigned int cp) {
     if (cp == 0) return 0;
+#ifdef __APPLE__
+    if (cp < 128) return 1;
+    int width = wcwidth((wchar_t)cp);
+    if (width >= 0) return width;
+#endif
     if ((cp >= 0x1100 && cp <= 0x115F) ||   // Hangul Jamo
         (cp >= 0x2E80 && cp <= 0x303E) ||   // CJK 部首、标点
         (cp >= 0x3041 && cp <= 0x33FF) ||   // 假名、CJK 符号
@@ -291,6 +297,39 @@ static int cp_width(unsigned int cp) {
         return 2;
     }
     return 1;
+}
+
+int display_width(const std::wstring& text) {
+    int width = 0;
+    for (wchar_t ch : text) width += cp_width(ch);
+    return width;
+}
+
+// File names may contain terminal controls on Unix. Only sanitize for display.
+std::wstring display_text(std::wstring text) {
+    for (auto& ch : text) {
+        if (ch < 32 || (ch >= 0x7f && ch < 0xa0)
+#ifdef __APPLE__
+            || (ch >= 0xdc80 && ch <= 0xdcff)
+#endif
+        ) ch = L'\ufffd';
+    }
+    return text;
+}
+
+std::wstring fit_columns(const std::wstring& text, int columns, bool keep_end) {
+    if (columns <= 0) return {};
+    if (display_width(text) <= columns) return text;
+    if (columns <= 3) return std::wstring(columns, L'.');
+    int room = columns - 3;
+    size_t n = 0;
+    while (n < text.size()) {
+        int w = cp_width(text[keep_end ? text.size() - 1 - n : n]);
+        if (w > room) break;
+        room -= w;
+        ++n;
+    }
+    return keep_end ? L"..." + text.substr(text.size() - n) : text.substr(0, n) + L"...";
 }
 
 // 把 UTF-8 字符串按显示宽度截断到 max_cols 列，超出则以 … 结尾
@@ -309,7 +348,7 @@ static std::string truncate_to_width(const std::string& s, int max_cols) {
         if (i + (size_t)len > n) break;
         for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
         int w = cp_width(cp);
-        if (cols + w > max_cols) {
+        if (cols + w > max_cols - 1 && i + len < n) {
             out += "\xe2\x80\xa6"; // …
             break;
         }
@@ -321,7 +360,7 @@ static std::string truncate_to_width(const std::string& s, int max_cols) {
 }
 
 // 查询当前控制台宽度（失败时返回 80）
-static int console_width() {
+int console_width(int fallback) {
 #ifdef _WIN32
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info;
@@ -333,7 +372,7 @@ static int console_width() {
     struct winsize size = {};
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col) return size.ws_col;
 #endif
-    return 80;
+    return fallback;
 }
 
 void update_progress(ProgressState& prog, std::ostream& out, bool ansi,
@@ -343,8 +382,8 @@ void update_progress(ProgressState& prog, std::ostream& out, bool ansi,
     int total = prog.total;
     if (total == 0) return;
 
-    int bar_w = 30;
-    int filled = done * bar_w / total;
+    int bar_w = std::max(1, std::min(30, console_width() - 26));
+    int filled = (int)((long long)done * bar_w / total);
 
     std::ostringstream line;
     if (ansi) {

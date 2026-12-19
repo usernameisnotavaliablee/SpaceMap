@@ -8,6 +8,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#ifdef _WIN32
 #include <Windows.h>
 
 // Forward declaration — defined in scanner.h/scanner.cpp
@@ -56,5 +57,8 @@ struct TuiState {
 };
 
 void tui_run(const std::wstring& initial_path, int top_n);
+#else
+int tui_run(const CliOptions& opts);
+#endif
 
 #endif

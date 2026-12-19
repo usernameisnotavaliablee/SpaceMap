@@ -18,6 +18,10 @@ std::wstring join_path(const std::wstring& base, const wchar_t* name);
 std::wstring absolute_path(const wchar_t* input);
 std::string ws2s(const std::wstring& ws);
 std::string fmt_size(long long b);
+int console_width(int fallback = 80);
+int display_width(const std::wstring& text);
+std::wstring display_text(std::wstring text);
+std::wstring fit_columns(const std::wstring& text, int columns, bool keep_end = false);
 int worker_count_for(int total_count, int requested_workers);
 
 #ifdef _WIN32

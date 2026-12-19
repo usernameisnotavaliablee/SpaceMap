@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -5,6 +6,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include <conio.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#include <clocale>
+#include <ctime>
+#include <climits>
+#endif
 #include <iostream>
 #include <vector>
 #include <string>
@@ -16,14 +25,17 @@
 #include <fstream>
 #include <sstream>
 #include <cstdlib>
-#include <conio.h>
+#include <condition_variable>
+#include <cwchar>
 
 #include "types.h"
 #include "scanner.h"
 #include "stats.h"
 #include "output.h"
 #include "tui.h"
+#ifdef _WIN32
 #include "mft.h"
+#endif
 #include "tips.h"
 
 static std::string cache_unescape_json(const std::string& s) {
@@ -84,6 +96,7 @@ static size_t cache_string_end(const std::string& content, size_t start) {
     return std::string::npos;
 }
 
+#ifdef _WIN32
 static std::wstring utf8_to_wstring(const std::string& s) {
     int wlen = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, NULL, 0);
     if (wlen <= 0) return std::wstring();
@@ -185,6 +198,29 @@ bool is_cache_valid(const std::wstring& cache_path, int max_age_seconds) {
     return age <= max_age_seconds;
 }
 
+#else
+std::wstring get_cache_path() {
+    const char* dir = std::getenv("TMPDIR");
+    char tmp[PATH_MAX];
+    if (!dir || !*dir) {
+        if (!confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp))) return {};
+        dir = tmp;
+    }
+    struct stat st;
+    if (stat(dir, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0077)) return {};
+    return join_path(utf8_to_wstring(dir), L"spacemap_cache.json");
+}
+
+bool is_cache_valid(const std::wstring& path, int max_age_seconds) {
+    struct stat st;
+    if (path.empty() || lstat(ws2s(path).c_str(), &st) || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid()) return false;
+    time_t age = std::time(nullptr) - st.st_mtime;
+    return age >= 0 && age <= max_age_seconds;
+}
+#endif
+
 static void save_cache(const std::wstring& cache_path, const std::wstring& target,
                        const std::vector<DirEntry>& folders, long long total_size,
                        unsigned long long total_files, unsigned long long total_dirs,
@@ -192,8 +228,19 @@ static void save_cache(const std::wstring& cache_path, const std::wstring& targe
                        const std::vector<FileTypeStats>& file_types,
                        const std::vector<FileInfo>& top_files, double elapsed) {
     std::string path_utf8 = ws2s(cache_path);
+#ifdef __APPLE__
+    if (path_utf8.empty()) return;
+    // Publish a complete, user-only snapshot even with overlapping scans.
+    std::string temp = path_utf8 + ".XXXXXX";
+    int fd = mkstemp(&temp[0]);
+    if (fd < 0) return;
+    close(fd);
+    std::ofstream f(temp.c_str());
+    if (!f.is_open()) { unlink(temp.c_str()); return; }
+#else
     std::ofstream f(path_utf8.c_str());
     if (!f.is_open()) return;
+#endif
     f << "{\n";
     f << "  \"path\": \"" << escape_json(ws2s(target)) << "\",\n";
     f << "  \"scan_time_seconds\": " << elapsed << ",\n";
@@ -225,6 +272,11 @@ static void save_cache(const std::wstring& cache_path, const std::wstring& targe
     }
     f << "  ]\n";
     f << "}\n";
+#ifdef __APPLE__
+    f.close();
+    if (!f || g_interrupted.load() || rename(temp.c_str(), path_utf8.c_str()) != 0)
+        unlink(temp.c_str());
+#endif
 }
 
 bool load_cache(const std::wstring& cache_path,
@@ -232,7 +284,7 @@ bool load_cache(const std::wstring& cache_path,
                        unsigned long long& total_files, unsigned long long& total_dirs,
                        unsigned long long& total_skipped, unsigned long long& total_errors,
                        std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
-                       double& elapsed, std::wstring& cached_path) {
+                       double& elapsed, std::wstring& cached_path) try {
     std::string path_utf8 = ws2s(cache_path);
     std::ifstream f(path_utf8.c_str());
     if (!f.is_open()) return false;
@@ -241,6 +293,8 @@ bool load_cache(const std::wstring& cache_path,
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     f.close();
 
+    if (content.size() < 2 || content.compare(content.size() - 2, 2, "}\n") != 0)
+        return false;
     // Extract path (UTF-8 to wstring)
     size_t pos = content.find("\"path\": \"");
     if (pos == std::string::npos) return false;
@@ -253,45 +307,47 @@ bool load_cache(const std::wstring& cache_path,
     pos = content.find("\"scan_time_seconds\": ");
     if (pos == std::string::npos) return false;
     pos += 20;
-    elapsed = std::stod(content.substr(pos));
+    elapsed = std::stod(content.substr(pos, 32));
 
     // Extract total size
     pos = content.find("\"total\": {\"size\": ");
     if (pos == std::string::npos) return false;
     pos += 18;
-    total_size = std::stoll(content.substr(pos));
+    total_size = std::stoll(content.substr(pos, 32));
 
     // Extract total files
     pos = content.find("\"files\": ", pos);
     if (pos == std::string::npos) return false;
     pos += 9;
-    total_files = std::stoull(content.substr(pos));
+    total_files = std::stoull(content.substr(pos, 32));
 
     // Extract total dirs
     pos = content.find("\"dirs\": ", pos);
     if (pos == std::string::npos) return false;
     pos += 8;
-    total_dirs = std::stoull(content.substr(pos));
+    total_dirs = std::stoull(content.substr(pos, 32));
 
     // Extract total skipped
     pos = content.find("\"skipped\": ", pos);
     if (pos == std::string::npos) return false;
     pos += 11;
-    total_skipped = std::stoull(content.substr(pos));
+    total_skipped = std::stoull(content.substr(pos, 32));
 
     // Extract total errors
     pos = content.find("\"errors\": ", pos);
     if (pos == std::string::npos) return false;
     pos += 10;
-    total_errors = std::stoull(content.substr(pos));
+    total_errors = std::stoull(content.substr(pos, 32));
 
     // Extract folders
     pos = content.find("\"folders\": [");
     if (pos == std::string::npos) return false;
     pos += 12;
+    size_t name_end_array = content.find("\n  ]", pos);
+    if (name_end_array == std::string::npos) return false;
     while (true) {
         size_t name_pos = content.find("\"name\": \"", pos);
-        if (name_pos == std::string::npos || name_pos > content.find("]", pos)) break;
+        if (name_pos == std::string::npos || name_pos > name_end_array) break;
         name_pos += 9;
         size_t name_end = cache_string_end(content, name_pos);
         if (name_end == std::string::npos) break;
@@ -302,29 +358,31 @@ bool load_cache(const std::wstring& cache_path,
         size_t size_pos = content.find("\"size\": ", name_end);
         if (size_pos == std::string::npos) break;
         size_pos += 8;
-        entry.size.store(std::stoll(content.substr(size_pos)), std::memory_order_relaxed);
+        entry.size.store(std::stoll(content.substr(size_pos, 32)), std::memory_order_relaxed);
 
         size_t files_pos = content.find("\"files\": ", size_pos);
         if (files_pos == std::string::npos) break;
         files_pos += 9;
-        entry.files.store(std::stoull(content.substr(files_pos)), std::memory_order_relaxed);
+        entry.files.store(std::stoull(content.substr(files_pos, 32)), std::memory_order_relaxed);
 
         size_t dirs_pos = content.find("\"dirs\": ", files_pos);
         if (dirs_pos == std::string::npos) break;
         dirs_pos += 8;
-        entry.dirs.store(std::stoull(content.substr(dirs_pos)), std::memory_order_relaxed);
+        entry.dirs.store(std::stoull(content.substr(dirs_pos, 32)), std::memory_order_relaxed);
 
         folders.push_back(entry);
-        pos = dirs_pos + 10;
+        pos = dirs_pos + 1;
     }
 
     // Extract file types
     pos = content.find("\"file_types\": [");
     if (pos == std::string::npos) return false;
     pos += 15;
+    size_t cat_end_array = content.find("\n  ]", pos);
+    if (cat_end_array == std::string::npos) return false;
     while (true) {
         size_t cat_pos = content.find("\"category\": \"", pos);
-        if (cat_pos == std::string::npos || cat_pos > content.find("]", pos)) break;
+        if (cat_pos == std::string::npos || cat_pos > cat_end_array) break;
         cat_pos += 13;
         size_t cat_end = content.find("\"", cat_pos);
         if (cat_end == std::string::npos) break;
@@ -335,24 +393,26 @@ bool load_cache(const std::wstring& cache_path,
         size_t size_pos = content.find("\"size\": ", cat_end);
         if (size_pos == std::string::npos) break;
         size_pos += 8;
-        ft.total_size = std::stoll(content.substr(size_pos));
+        ft.total_size = std::stoll(content.substr(size_pos, 32));
 
         size_t count_pos = content.find("\"count\": ", size_pos);
         if (count_pos == std::string::npos) break;
         count_pos += 9;
-        ft.count = std::stoull(content.substr(count_pos));
+        ft.count = std::stoull(content.substr(count_pos, 32));
 
         file_types.push_back(ft);
-        pos = count_pos + 10;
+        pos = count_pos + 1;
     }
 
     // Extract top files
     pos = content.find("\"top_files\": [");
     if (pos == std::string::npos) return false;
     pos += 14;
+    size_t path_end_array = content.find("\n  ]", pos);
+    if (path_end_array == std::string::npos) return false;
     while (true) {
         size_t path_pos = content.find("\"path\": \"", pos);
-        if (path_pos == std::string::npos || path_pos > content.find("]", pos)) break;
+        if (path_pos == std::string::npos || path_pos > path_end_array) break;
         path_pos += 9;
         size_t path_end = cache_string_end(content, path_pos);
         if (path_end == std::string::npos) break;
@@ -363,17 +423,20 @@ bool load_cache(const std::wstring& cache_path,
         size_t size_pos = content.find("\"size\": ", path_end);
         if (size_pos == std::string::npos) break;
         size_pos += 8;
-        fi.size = std::stoll(content.substr(size_pos));
+        fi.size = std::stoll(content.substr(size_pos, 32));
 
         top_files.push_back(fi);
-        pos = size_pos + 10;
+        pos = size_pos + 1;
     }
 
     return true;
+} catch (const std::exception&) {
+    // A damaged or incompatible cache is simply a miss.
+    return false;
 }
 
 static int parse_int_arg(int argc, wchar_t* argv[], int i) {
-    if (i + 1 < argc) return _wtoi(argv[i + 1]);
+    if (i + 1 < argc) return (int)std::wcstol(argv[i + 1], nullptr, 10);
     return 0;
 }
 
@@ -385,6 +448,7 @@ static std::string parse_str_arg(int argc, wchar_t* argv[], int i) {
     return "";
 }
 
+#ifdef _WIN32
 // Check if a path is a volume root (e.g., "C:\\" or "\\\\?\\C:\\")
 static bool is_volume_root(const std::wstring& path) {
     std::wstring p = path;
@@ -410,6 +474,8 @@ static std::wstring get_drive_root(const std::wstring& path) {
     return L"";
 }
 
+#endif
+
 CliOptions parse_args(int argc, wchar_t* argv[]) {
     CliOptions opts;
     for (int i = 1; i < argc; i++) {
@@ -421,13 +487,13 @@ CliOptions parse_args(int argc, wchar_t* argv[]) {
             opts.workers = parse_int_arg(argc, argv, i);
             if (i + 1 < argc) i++;
         } else if (arg.find(L"--workers=") == 0) {
-            opts.workers = _wtoi(arg.c_str() + 10);
+            opts.workers = (int)std::wcstol(arg.c_str() + 10, nullptr, 10);
         } else if (arg == L"-t" || arg == L"--top") {
             opts.top_n = parse_int_arg(argc, argv, i);
             if (opts.top_n <= 0) opts.top_n = 20;
             if (i + 1 < argc) i++;
         } else if (arg.find(L"--top=") == 0) {
-            opts.top_n = _wtoi(arg.c_str() + 6);
+            opts.top_n = (int)std::wcstol(arg.c_str() + 6, nullptr, 10);
             if (opts.top_n <= 0) opts.top_n = 20;
         } else if (arg == L"-s" || arg == L"--sort") {
             opts.sort_mode = parse_str_arg(argc, argv, i);
@@ -455,17 +521,12 @@ CliOptions parse_args(int argc, wchar_t* argv[]) {
         }
     }
 
-    if (opts.target_path.empty()) {
-        DWORD needed = GetCurrentDirectoryW(0, NULL);
-        std::wstring current(needed, L'\0');
-        DWORD written = GetCurrentDirectoryW(needed, &current[0]);
-        current.resize(written);
-        opts.target_path = current;
-    }
+    if (opts.target_path.empty()) opts.target_path = absolute_path(L".");
 
     return opts;
 }
 
+#ifdef _WIN32
 static void pause_if_double_clicked() {
     DWORD pids[2];
     if (GetConsoleProcessList(pids, 2) <= 1) {
@@ -477,9 +538,22 @@ static void pause_if_double_clicked() {
 int wmain(int argc, wchar_t* argv[]) {
     SetConsoleOutputCP(65001);
     SetConsoleCP(65001);
-
     CliOptions opts = parse_args(argc, argv);
+#else
+int main(int argc, char* argv[]) {
+    std::setlocale(LC_CTYPE, "UTF-8");
+    std::vector<std::wstring> args(argc);
+    std::vector<wchar_t*> wide(argc);
+    for (int i = 0; i < argc; ++i) {
+        args[i] = utf8_to_wstring(argv[i]);
+        wide[i] = &args[i][0];
+    }
+    CliOptions opts = parse_args(argc, wide.data());
+#endif
     bool quiet_stdout = !opts.output_file.empty();
+#ifdef __APPLE__
+    quiet_stdout = quiet_stdout || !isatty(STDOUT_FILENO);
+#endif
     if (!quiet_stdout) {
         std::cout << "Loading..." << std::flush;
     }
@@ -492,19 +566,27 @@ int wmain(int argc, wchar_t* argv[]) {
     setup_interrupt_handler();
 
     std::wstring target_display = opts.target_path;
+#ifdef _WIN32
     std::wstring target_scan = to_extended_path(target_display);
 
     DWORD attrs = GetFileAttributesW(target_scan.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+#else
+    const std::wstring& target_scan = target_display;
+    struct stat st;
+    if (stat(ws2s(target_scan).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+#endif
         if (!quiet_stdout) std::cout << "\r" << std::string(12, ' ') << "\r";
-        std::cerr << "error: not a valid directory: " << ws2s(target_display) << std::endl;
+        std::cerr << "error: not a valid directory: " << ws2s(display_text(target_display)) << std::endl;
+#ifdef _WIN32
         pause_if_double_clicked();
+#endif
         return 1;
     }
 
     // Enable ANSI colors
     bool ansi = false;
-    if (!opts.no_color) {
+    if (!opts.no_color && opts.output_file.empty()) {
         ansi = enable_ansi_colors();
     }
     opts.ansi_available = ansi;
@@ -512,9 +594,13 @@ int wmain(int argc, wchar_t* argv[]) {
     // Interactive mode
     if (opts.interactive) {
         if (!quiet_stdout) std::cout << "\r" << std::string(12, ' ') << "\r";
+#ifdef _WIN32
         tui_run(target_display, opts.top_n);
         pause_if_double_clicked();
         return 0;
+#else
+        return tui_run(opts);
+#endif
     }
 
     // Output data (filled by either MFT or regular scan)
@@ -539,21 +625,28 @@ int wmain(int argc, wchar_t* argv[]) {
             std::wstring cached_path;
             if (load_cache(cache_path, folders, total_size, total_files, total_dirs,
                           total_skipped, total_errors, file_types, top_files, elapsed, cached_path)
-                && cached_path == target_display) {
+                && cached_path == target_display
+                && (!opts.verbose || (total_skipped == 0 && total_errors == 0))
+                && top_files.size() >= std::min<unsigned long long>(opts.top_n, total_files)) {
+                if (top_files.size() > (size_t)opts.top_n) top_files.resize(opts.top_n);
                 cache_used = true;
             }
         }
     }
 
     if (!cache_used) {
+    // A rejected cache must not contribute folders or totals to the new scan.
+    folders.clear();
+    total_size = total_files = total_dirs = total_skipped = total_errors = 0;
+#ifdef _WIN32
     // MFT fast path: volume root on NTFS
     if (is_volume_root(target_scan)) {
         std::wstring drive = get_drive_root(target_scan);
         if (!drive.empty() && is_ntfs_volume(drive)) {
             if (!quiet_stdout) std::cout << "\r" << std::string(12, ' ') << "\r";
-            std::string mft_label = "[MFT] Scanning " + ws2s(target_display);
+            std::string mft_label = "[MFT] Scanning " + ws2s(display_text(target_display));
             if (!quiet_stdout && !ansi) {
-                std::cout << "\n  [MFT] Scanning volume " << ws2s(target_display) << " ...\n" << std::endl;
+                std::cout << "\n  [MFT] Scanning volume " << ws2s(display_text(target_display)) << " ...\n" << std::endl;
             }
 
             auto t_start = std::chrono::steady_clock::now();
@@ -605,13 +698,13 @@ int wmain(int argc, wchar_t* argv[]) {
         }
     }
 
+#endif
     if (!mft_used) {
     // Regular scan path
-    std::vector<std::wstring> dir_names;
-    std::vector<std::wstring> dir_paths;
+    auto t_start = std::chrono::steady_clock::now();
+#ifdef _WIN32
     ScanResult root_files;
     root_files.stats.dirs = 1;
-    auto t_start = std::chrono::steady_clock::now();
 
     WIN32_FIND_DATAW fd;
     HANDLE h = find_first_fast(search_pattern(target_scan), &fd);
@@ -625,8 +718,8 @@ int wmain(int argc, wchar_t* argv[]) {
                         all_skipped_dirs.push_back(join_path(target_scan, fd.cFileName));
                     continue;
                 }
-                dir_names.push_back(fd.cFileName);
-                dir_paths.push_back(join_path(target_scan, fd.cFileName));
+                folders.emplace_back();
+                folders.back().name = fd.cFileName;
             } else {
                 long long fsize = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
                 add_file_to_result(root_files, target_scan, fd.cFileName, fsize, opts.top_n);
@@ -639,13 +732,18 @@ int wmain(int argc, wchar_t* argv[]) {
         total_errors++;
     }
 
-    int total_count = (int)dir_paths.size();
+#else
+    ScanResult root_files = get_dir_size(target_scan, opts.top_n, &folders);
+#endif
+    if (g_interrupted.load()) return 130;
+    int total_count = (int)folders.size();
     if (total_count == 0 && !quiet_stdout) {
         std::cout << "\r" << std::string(12, ' ') << "\r";
     }
 
     // Results storage
-    std::vector<ScanResult> results(total_count);
+    std::vector<ScanResult> results(total_count + 1);
+    results.back() = std::move(root_files);
 
     if (total_count > 0) {
         // Setup progress
@@ -658,126 +756,99 @@ int wmain(int argc, wchar_t* argv[]) {
             std::cout << "\r" << std::string(12, ' ') << "\r";
             if (ansi) {
                 std::cout << "\n  \x1b[1mScanning " << total_count << " folders\x1b[0m in "
-                          << ws2s(target_display) << " with " << workers << " workers ...\n" << std::endl;
+                          << ws2s(display_text(target_display)) << " with " << workers << " workers ...\n" << std::endl;
             } else {
                 std::cout << "\n  Scanning " << total_count << " folders in "
-                          << ws2s(target_display) << " with " << workers << " workers ...\n" << std::endl;
+                          << ws2s(display_text(target_display)) << " with " << workers << " workers ...\n" << std::endl;
             }
         }
 
         // Launch worker threads
+        std::condition_variable finished;
         std::atomic<int> next_index(0);
         std::vector<std::thread> threads;
         threads.reserve(workers);
 
         for (int t = 0; t < workers; t++) {
             threads.emplace_back([&]() {
-                for (;;) {
+                while (!g_interrupted.load()) {
                     int i = next_index.fetch_add(1);
                     if (i >= total_count) break;
 
                     ScanResult result;
                     try {
-                        result = get_dir_size(dir_paths[i], opts.top_n);
+                        result = get_dir_size(join_path(target_scan, folders[i].name.c_str()), opts.top_n);
                     } catch (...) {
                         result.stats.errors++;
                     }
                     long long sz = result.stats.size;
                     results[i] = std::move(result);
 
-                    prog.done_count.fetch_add(1);
                     prog.bytes_so_far.fetch_add(sz);
+                    if (prog.done_count.fetch_add(1) + 1 == total_count) {
+                        std::lock_guard<std::mutex> lock(prog.mtx);
+                        finished.notify_one();
+                    }
                 }
             });
         }
 
-        // Progress animation in main thread (skip in file-output mode for clean output)
+        // Wake immediately on the last result. Short scans never wait for a frame.
+        bool drawn = false;
         if (!quiet_stdout) {
             int tip_start = ansi ? tips_random_start() : -1;
-            auto prog_t0 = std::chrono::steady_clock::now();
-            while (prog.done_count.load() < total_count && !g_interrupted.load()) {
+            std::unique_lock<std::mutex> lock(prog.mtx);
+            while (!finished.wait_for(lock, std::chrono::milliseconds(100), [&]() {
+                return prog.done_count.load() == total_count || g_interrupted.load();
+            })) {
                 long long el = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - prog_t0).count();
-                {
-                    std::lock_guard<std::mutex> lock(prog.mtx);
-                    update_progress(prog, std::cout, ansi, tip_start, el);
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            // Final progress update
-            {
-                long long el = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - prog_t0).count();
-                std::lock_guard<std::mutex> lock(prog.mtx);
+                    std::chrono::steady_clock::now() - t_start).count();
                 update_progress(prog, std::cout, ansi, tip_start, el);
-            }
-        } else {
-            // File-output mode: just wait quietly
-            while (prog.done_count.load() < total_count && !g_interrupted.load()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                drawn = true;
             }
         }
-
-        // Wait for all threads
-        for (size_t i = 0; i < threads.size(); i++) {
-            threads[i].join();
-        }
-
-        // Clear progress line and any leftover output
-        if (!quiet_stdout) {
-            if (ansi) {
-                // 清掉进度条行 + 下方的贴士行
-                std::cout << "\x1b[2K\r\n\x1b[2K\r\x1b[1A" << std::flush;
-            } else {
-                std::cout << "\r" << std::string(100, ' ') << "\r" << std::flush;
-            }
+        for (auto& thread : threads) thread.join();
+        if (drawn) {
+            if (ansi) std::cout << "\x1b[2K\r\n\x1b[2K\r\x1b[1A";
+            else std::cout << "\r" << std::string(60, ' ') << "\r";
+            std::cout << std::flush;
         }
     }
+    if (g_interrupted.load()) return 130;
 
     auto t_end = std::chrono::steady_clock::now();
     elapsed = std::chrono::duration<double>(t_end - t_start).count();
 
-    // Build folder list
-    for (int i = 0; i < total_count; i++) {
-        DirEntry entry;
-        entry.name = dir_names[i];
-        entry.size.store(results[i].stats.size, std::memory_order_relaxed);
-        entry.files.store(results[i].stats.files, std::memory_order_relaxed);
-        entry.dirs.store(results[i].stats.dirs, std::memory_order_relaxed);
-        folders.push_back(entry);
+    for (int i = 0; i < total_count; ++i) {
+        folders[i].size = results[i].stats.size;
+        folders[i].files = results[i].stats.files;
+        folders[i].dirs = results[i].stats.dirs;
     }
 
-    // Aggregate stats
-    total_size += root_files.stats.size;
-    total_files += root_files.stats.files;
-    total_dirs += root_files.stats.dirs;
-
-    for (int i = 0; i < total_count; i++) {
-        total_size += results[i].stats.size;
-        total_files += results[i].stats.files;
-        total_dirs += results[i].stats.dirs;
-        total_skipped += results[i].stats.skipped;
-        total_errors += results[i].stats.errors;
+    for (auto& result : results) {
+        total_size += result.stats.size;
+        total_files += result.stats.files;
+        total_dirs += result.stats.dirs;
+        total_skipped += result.stats.skipped;
+        total_errors += result.stats.errors;
+        if (opts.verbose) {
+            for (auto& path : result.skipped_dirs) {
+                if (all_skipped_dirs.size() >= ScanResult::MAX_LOGGED_DIRS) break;
+                all_skipped_dirs.push_back(std::move(path));
+            }
+            for (auto& path : result.error_dirs) {
+                if (all_error_dirs.size() >= ScanResult::MAX_LOGGED_DIRS) break;
+                all_error_dirs.push_back(std::move(path));
+            }
+        }
     }
-
-    // Aggregate file types and top files
-    std::vector<ScanResult> aggregate_results;
-    aggregate_results.reserve(results.size() + 1);
-    aggregate_results.push_back(std::move(root_files));
-    aggregate_results.insert(aggregate_results.end(), results.begin(), results.end());
-    file_types = aggregate_file_types(aggregate_results);
-    top_files = merge_top_files(aggregate_results, opts.top_n);
-
-    // Aggregate skipped and error directories
-    for (int i = 0; i < total_count; i++) {
-        all_skipped_dirs.insert(all_skipped_dirs.end(),
-                                results[i].skipped_dirs.begin(), results[i].skipped_dirs.end());
-        all_error_dirs.insert(all_error_dirs.end(),
-                              results[i].error_dirs.begin(), results[i].error_dirs.end());
-    }
+    file_types = aggregate_file_types(results);
+    top_files = merge_top_files(results, opts.top_n);
     } // end !mft_used
     } // end !cache_used
 
+    if (g_interrupted.load()) return 130;
+    if (cache_used && !quiet_stdout) std::cout << "\r" << std::string(12, ' ') << "\r";
     // Sort folders
     if (opts.sort_mode == "name") {
         std::sort(folders.begin(), folders.end(),
@@ -812,6 +883,7 @@ int wmain(int argc, wchar_t* argv[]) {
                       file_types, top_files, elapsed, ansi,
                       opts.verbose, opts.show_all, all_skipped_dirs, all_error_dirs);
 
+#ifdef _WIN32
     {
         DWORD pids[2];
         if (GetConsoleProcessList(pids, 2) <= 1) {
@@ -825,5 +897,6 @@ int wmain(int argc, wchar_t* argv[]) {
             }
         }
     }
+#endif
     return 0;
 }
