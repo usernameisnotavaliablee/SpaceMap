@@ -6,51 +6,24 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![C++](https://img.shields.io/badge/C%2B%2B-11-orange)
 
-**Disk full, but no idea what's eating all that space?**
+SpaceMap ranks folders and files by size so you can see where your disk space goes, right in the terminal.
 
-Explorer only shows one folder at a time, WinDirStat is bloated and slow to start, and `du` has no colors or charts.
+## Quick start
 
-**SpaceMap** — a lightweight, fast, and good-looking command-line disk analyzer for macOS and Windows.
-
-Screenshot:
-
-![Running on Windows 11 scanning %AppData%](./demo.png)
-
-GIF demo + usage:
-
-<details><summary>Click to expand (42 MB, may take a moment)</summary>
-
-![Running on Windows 11 scanning C:\Windows](./demo.gif)
-
-</details>
-
-```bat
-map.exe D:\
+```sh
+map
+map -i
+map -t 10
 ```
 
-```
-  D:\
-  12 folders  |  total 256.3 GB  |  files 189432  |  dirs 23891
+Open a terminal in the folder you want to inspect. `map` reports subfolder sizes and file types. `map -i` opens the interactive browser. `map -t 10` adds the ten largest files anywhere in the tree to the report.
 
-  ──────────────────────────────────────────────────────────────
-  Folder                      Size  Bar
-  Games                    128.5 GB  ████████████████████████████████████████   50.1%
-  Projects                  45.2 GB  ████████████████                          17.6%
-  Documents                 32.1 GB  ███████████                               12.5%
-  Videos                    28.8 GB  ██████████                                11.2%
-  3 folders hidden (2.1 MB)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/macos-dark.png">
+  <img src="./docs/macos-light.png" alt="SpaceMap on macOS lists six files and four directories by size. Night Train.mov is selected and the footer shows Ctrl+C to copy.">
+</picture>
 
-  ──────────────────────────────────────────────────────────────
-  File Types
-  Other                    156.2 GB  ████████████████████████████████████████   60.9%
-  Code                      42.3 GB  ███████████                               16.5%
-  Document                  35.1 GB  █████████                                 13.7%
-
-  ──────────────────────────────────────────────────────────────
-  Done in 3.2s
-
-  -h help  -i interactive  -t N top files  -a show all folders
-```
+Rendered from the terminal output of `map -i` on macOS using sample files. [Light preview](./docs/macos-light.png) · [Dark preview](./docs/macos-dark.png)
 
 ## Installation
 
@@ -60,254 +33,148 @@ map.exe D:\
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 cmake --build build --parallel
 cmake --install build --prefix "$HOME/.local" --strip
+export PATH="$HOME/.local/bin:$PATH"
+command -v map
+map -h
 ```
 
-Run these commands from the repository root with Apple Clang and CMake installed. Make sure `$HOME/.local/bin` is on your `PATH`. Open a terminal in the folder to scan and run `map` for the report or `map -i` to browse. Double-click `build/map.command` to scan the folder containing the executable, then press `i` to browse.
+Run these commands from the checkout containing the `macos/` directory. Build with Apple Clang and CMake. At runtime the executable uses only system libraries and tools. `command -v map` should point to `~/.local/bin/map`. If a new zsh session cannot find it, add the `export` line to `~/.zshrc` once.
 
-macOS uses `getattrlistbulk` to read metadata in batches and falls back to `readdir` and `fstatat`. Totals use logical file sizes. Hidden folders are included. Links and nested mount points are skipped. Use `-v` to see skips and errors.
-
-Test with `python3 tests/macos.py build/map`. Python is only used by the tests.
+- To try the build without installing it, run `./build/map -i` from the project root.
+- Double-click `build/map.command` to scan the folder containing the executable. Press `i` after the scan to browse, or another key to exit. Both `build/map.command` and `build/map` are hard links to the same file.
 
 ### Windows
 
-**Recommended** (globally accessible):
-
-Download the latest `map.exe` from Releases, then copy it to `C:\Windows` or any directory in your PATH. Run `map` from anywhere.
-
-Or build from source (requires g++ 4.9+ / MinGW-w64 / Windows 10+):
+Place `map.exe` in a folder on your `PATH`. Run `map` in a terminal or in File Explorer’s address bar. To build from source on Windows 10 or later with MinGW-w64, run these commands from the project root.
 
 ```bat
-git clone https://github.com/usernameisnotavaliablee/spacemap.git
-cd spacemap
 build.bat
+map.exe -i -t 20 D:\
 ```
 
-## Quick Start
+<details>
+<summary>Original Windows report, interactive browser and demo</summary>
 
-On Windows, open the target folder in File Explorer, type `map` in the address bar and press Enter.
+![Folder report on Windows 11](./demo.png)
 
-From the target folder on either platform, run the following commands.
-```bat
-map              # Scan current directory
-map -i           # Interactive mode (browse like ncdu)
-```
+![Interactive browser on Windows](./TUI.png)
 
-## Why SpaceMap?
+[Watch the Windows scan demo (GIF, about 42 MB)](./demo.gif)
 
-||SpaceMap|WinDirStat|TreeSize Free|du (GNU)|
-|-|-|-|-|-|
-|Price|Free & open-source (MIT)|Free|Free (limited features)|Free|
-|Startup|Instant|Slow (scans first)|Fast-ish|Instant|
-|Colors/Charts|Gradient + █ bars|Yes, but GUI|Yes, but GUI|None|
-|Interactive|Yes (TUI)|Yes (GUI)|Yes (GUI)|None|
-|CLI-native|Yes|Needs GUI|Needs GUI|Yes|
-|Dependencies|None (single executable)|Requires install|Requires install|Requires install|
-|Performance|Multi-threaded + MFT direct read, 2-5s/NTFS|Slow|MFT direct read, fast|Single-threaded|
-|File type stats|✓|✓|✗ (Pro only)|✗|
-|Scripting|✓ (native CLI)|✗|✗|✓|
+</details>
 
 ## Usage
 
-```
-map [options] [path]
-```
-
-|Option|Description|
-|-|-|
-|`-i`|Interactive mode, navigate with arrow keys|
-|`-t N`|Show Top N largest files (hidden by default)|
-|`-a`|Show all directories (uses cache, valid for 3 minutes)|
-|`-o FILE`|Write output to file|
-|`-s name`|Sort by name (default: sort by size)|
-|`-v`|Show skipped/errored directory details|
-|`-w N`|Thread count (default: auto)|
-|`--no-color`|Disable colors|
-|`-h`|Show help|
-
-### Interactive Mode
-
-```bat
-map.exe -i D:\
+```sh
+map -i -t 30 "$HOME/Downloads"
+map -a -s name
+map -v -t 20 -o ../spacemap-report.txt
 ```
 
-```
- D:\
-────────────────────────────────────────────────────────────────
-  Name                    Size       Bar
-────────────────────────────────────────────────────────────────
-    Games                 128.5 GB   ██████████████████████████
-    Projects               45.2 GB   ████████████████           ← selected
-    Documents              32.1 GB   ███████████
-────────────────────────────────────────────────────────────────
- \[Q]uit  \[Enter]Open  \[Back]Up  \[S]ort  \[A]ll  \[T]op Files
-────────────────────────────────────────────────────────────────
-```
+`map [OPTIONS] [PATH]` accepts one directory. Quote paths with spaces. The last command writes a report about the current directory to its parent, overwriting any file with the same name.
 
-|Key|Action|
-|-|-|
-|`↑` `↓`|Move selection|
-|`Enter`|Open directory|
-|`Backspace`|Go up|
-|`S`|Toggle sort order|
-|`A`|Show/hide collapsed small directories|
-|`T`|View largest files in current directory (async, non-blocking)|
-|`Ctrl+C`|Copy the absolute path of the selected folder or file in the macOS TUI|
-|`Q` / `Esc`|Quit|
+| Option | Effect |
+| --- | --- |
+| `-i`, `--interactive` | Browse in an interactive terminal |
+| `-t N`, `--top N` | Include the N largest files in the report. Omit to hide this section. On macOS this also sets the length of the `T` list |
+| `-a`, `--all` | Expand folded folders, including zero-byte folders. Reports may reuse a snapshot up to three minutes old |
+| `-s size`, `-s name`, `--sort MODE` | Sort by descending size (default) or ascending name |
+| `-v`, `--verbose` | List skipped paths and read errors in the report, up to 1,000 paths per group |
+| `-w N`, `--workers N` | Set the number of scan workers. The default is automatic |
+| `-o FILE`, `--output FILE` | Write a plain text report. To export, run a separate command without `-i` |
+| `--no-color` | Disable colors while keeping the bars |
+| `-h`, `--help` | Show help |
 
-On macOS, when files directly in the current folder outweigh all subfolders combined, `map -i` lists both. File extensions stay visible and directories end in `/`. `Enter` opens directories only. `T` still lists the largest files across the subtree.
+## Interactive browsing
 
-`⌘C` also works when forwarded by the terminal. If iTerm2 uses it to copy selected text, use `Ctrl+C`. In a regular scan, `Ctrl+C` still interrupts `map`.
+The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select a row with the arrow keys. To locate a large file, press `T`, select the file, press `Ctrl+C` to copy its path and press `T` again to return.
 
-Show Top 10 largest files:
-```bat
-map.exe -t 10 D:\
-```
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move the selection and scroll |
+| `Enter` | Enter a directory. Files in a mixed list stay closed |
+| `Backspace` | Go to the parent directory, even above the starting folder |
+| `S` | Switch between sorting by size and by name |
+| `A` | On macOS, show or hide folded folders, including zero-byte folders |
+| `T` | Load the largest files across the current tree in the background. On macOS the default is 20. Press again to return |
+| `Ctrl+C` | Copy the selected item’s absolute path in the macOS browser, including in the largest-files view |
+| `Q` / `Esc` | Quit the browser |
 
-Show all directories (including collapsed ones, reads from cache):
-```bat
-map.exe -a D:\
-```
+**When do files appear?** Once the current level finishes scanning, macOS compares the combined size of files at this level with the recursive size of all subdirectories. When the files outweigh the subdirectories, both appear in one sorted list. Directory names end in `/` and long filenames keep their suffixes. Folders containing only files show them directly. A tie keeps the directory view.
 
-## Performance
+For example, a 60 MB `photo.jpg` next to a 40 MB `music/` gives you two interactive rows. The report’s folder table lists only `music/`, while the total still includes all 100 MB. Press `T` to search across levels regardless of the split.
 
-Benchmarks (NVMe SSD, Windows 11):
+**Copying paths.** The clipboard receives the full path without the display ellipsis or the directory marker. The footer briefly shows `Copied`, `No selection` or `Copy failed`. `⌘C` also works when forwarded by the terminal. If iTerm2 reserves it for selected text, use `Ctrl+C`. In a regular scan, `Ctrl+C` still interrupts the scan.
 
-|Directory Size|Files|Time|Mode|
-|-|-|-|-|
-|2.2 GB|892|0.1s|Normal scan|
-|106 GB (C:\)|650K|~7s|MFT direct read|
-|207 GB (D:\)|480K|~15s|Normal scan|
+**Terminal colors.** On startup, the macOS browser queries the terminal’s background. Without a reply it uses `COLORFGBG` or falls back to the terminal’s default foreground. Plain reports use the environment hint alone. When scanning finishes, the progress and tip row gives its space back to the list.
 
-NTFS volume root directories automatically use the MFT fast path (`FSCTL_ENUM_USN_DATA` + bulk read). Other paths fall back to multi-threaded recursive scanning.
+## Reading the report
 
-## Features
+| Field | Meaning |
+| --- | --- |
+| `folders` / `dirs` | `folders` counts immediate subdirectories included in the scan, even folded ones. In macOS reports `dirs` counts directories recursively, including the scan root |
+| `total` / `files` | Logical size and number of files counted, including files at the root and files in folded directories |
+| `Bar` / `%` | The longest bar represents the largest entry in that group. Percentages use the entire scan total, so a full bar might represent only 40% |
+| `File Types` / `Other` | Files are grouped by their final extension. On macOS, missing and unrecognized extensions count as `Other`. Try `map -t 20` to identify large files |
+| `skipped` / `errors` | Entries skipped by design and failed reads, respectively. Errors can leave totals incomplete. Use `map -v` to see the paths |
 
-- **24-bit gradient colors** — Green → Yellow → Red, size distribution at a glance
-- **Smart collapsing** — Empty directories hidden by default, small directories folded on demand
-- **Adaptive width** — Progress bars and separators auto-fit terminal width
-- **CJK support** — Chinese/Japanese/Korean filenames truncate correctly without breaking layout
-- **Interactive mode** — Browse directories like ncdu, press T to async-load largest files
-- **Scan tips** — While scanning, rotating tips appear next to the progress bar: usage flags, disk trivia, and dad jokes
-- **Command hints** — Shows useful commands after scan completion
-- **Double-click friendly** — Double-click `map.command` or `map.exe` and press `i` after the scan to browse
-- **Thread-safe** — Atomic operations protect concurrent reads/writes, no data races
-- **Graceful exit** — Timeout mechanisms prevent hangs on slow drives
-- **Ctrl+C friendly** — Interrupt a regular scan or copy a path in the macOS TUI
-- **Zero dependencies** — One executable with only system libraries
+**File size and disk usage.** SpaceMap uses powers of 1,024 for KB, MB and GB. A sparse disk image can have a logical size far larger than its allocated disk space. macOS counts each path, so multiple hard links to the same file can contribute more than once. The total does not predict how much space deletion would free.
 
-## Project Structure
+In a local test, we created a 1 GiB sparse file named `example.qcow2` without writing any data. `map -t 1` reported `1.00 GB` and `du -k ./example.qcow2` reported `0`. To check the allocated size of one file in KiB, run `du -k` on that file.
 
-```
-spacemap/
-├── types.h           Data structures
-├── scanner.h/cpp     Shared helpers and Win32 scanning
-├── macos/            macOS bulk scanning and terminal input
-├── mft.h/cpp         MFT direct read (NTFS fast scan)
-├── stats.h/cpp       File type classification
-├── output.h/cpp      Output rendering
-├── tui.h/cpp         Interactive mode
-├── tips.h/cpp        Scan-wait tips (usage / trivia / jokes)
-├── map.cpp           Main entry point
-├── build.bat         Build script
-├── CMakeLists.txt    CMake build
-└── map.exe           Pre-built binary, ready to run
+**Folding and skipping.** Folding affects only the display. Zero-byte folders are hidden by default. With at least three subdirectories, if 40% or more reach 5 MiB, the regular folder table also folds smaller ones. Mixed lists on macOS retain all nonempty subdirectories.
+
+Dot directories such as `.git` and `.cache` are included. Regular traversal skips directories named `$RECYCLE.BIN`, `System Volume Information`, `$WinREAgent`, `Recovery` and `PerfLogs`. macOS also skips symbolic links encountered during traversal, nested mounts and special files. Windows skips directory reparse points. `-a` keeps the same scan scope.
+
+### Why do old sizes still appear?
+
+```sh
+map
+map -i
 ```
 
-### Module Dependencies
+Press `Q` to leave the previous session, then run both commands in the folder to update. Navigating inside the browser leaves the shell in its original directory. To refresh a different folder, pass the same target path to both commands.
 
-```
-types.h  (no dependencies)
-  │
-  ├── scanner.h/cpp  (depends on types.h)
-  ├── mft.h/cpp      (depends on types.h, scanner.h)
-  ├── stats.h/cpp    (depends on types.h)
-  ├── output.h/cpp   (depends on types.h, scanner.h)
-  └── tui.h/cpp      (depends on types.h, scanner.h)
-  │
-map.cpp              (depends on all modules)
-```
+| Command | What it reads |
+| --- | --- |
+| `map` | Scans again and replaces the last report snapshot when caching is available |
+| `map -a` | Can reuse a snapshot for the same path for three minutes. Scans again if the snapshot lacks the requested `-t N` or `-v` details |
+| `map -i` | On macOS, lists the starting directory again but may reuse sizes for matching subdirectories from a snapshot up to 24 hours old. Revisiting a folder can reuse results from the current session |
 
-### Core Data Structures
+On macOS the snapshot is `spacemap_cache.json` in the user’s private temporary directory. It can contain full paths. `-o` exports text. This version does not support `-j` or `--json`.
 
-```cpp
-// Scan statistics
-struct ScanStats {
-    long long size;              // Total size (bytes)
-    unsigned long long files;    // File count
-    unsigned long long dirs;     // Directory count
-    unsigned long long skipped;  // Skipped directories
-    unsigned long long errors;   // Error count
-};
+## Development and verification
 
-// Directory entry (all numeric fields are atomic for thread-safe concurrent access)
-struct DirEntry {
-    std::wstring name;
-    std::atomic<long long> size;
-    std::atomic<unsigned long long> files;
-    std::atomic<unsigned long long> dirs;
-};
-
-// Scan result
-struct ScanResult {
-    ScanStats stats;
-    std::vector<FileInfo> top_files;           // Top-N largest files
-    std::map<std::string, long long> ext_sizes;  // Extension → size
-    std::map<std::string, unsigned long long> ext_counts; // Extension → count
-    std::vector<std::wstring> skipped_dirs;    // Skipped paths (capped at 1000)
-    std::vector<std::wstring> error_dirs;      // Error paths (capped at 1000)
-
-    static const size_t MAX_LOGGED_DIRS = 1000; // Log cap to prevent memory blowup
-};
-
-// CLI options
-struct CliOptions {
-    int workers;             // Thread count
-    int top_n;               // Top N file count
-    std::string sort_mode;   // Sort mode
-    bool interactive;        // Interactive mode
-    bool verbose;            // Verbose output
-    bool no_color;           // Disable colors
-    std::string output_file; // Output file
-    std::wstring target_path; // Target path
-};
+```sh
+python3 tests/macos.py build/map
 ```
 
-## Technical Details
+Run from the project root. Temporary fixtures and a pseudo-terminal exercise working-directory selection, Unicode names, link cycles, caching, text export, mixed-list thresholds, themes and terminal restoration. The shortcut tests use an empty selection so the clipboard stays untouched. A successful run prints `macOS CLI, cache, TUI and launch checks passed`. Running SpaceMap does not require Python.
 
 <details>
-<summary>Click to expand</summary>
+<summary>Scanning, aggregation and rendering</summary>
 
-### 1. Extension Extraction: Avoid Full String Conversion
+| Source | Responsibility |
+| --- | --- |
+| [map.cpp](./map.cpp) | Arguments, paths, report snapshots, work distribution and file output |
+| [macos/scanner.cpp](./macos/scanner.cpp) | Bulk metadata reads, fallback traversal, long paths, direct files and largest-file candidates |
+| [macos/terminal.cpp](./macos/terminal.cpp) | Background scans, navigation, keys, path copying, background queries and terminal restoration |
+| [scanner.cpp](./scanner.cpp) | Regular Windows traversal, worker count, display width and progress |
+| [mft.cpp](./mft.cpp) | Windows NTFS MFT reads and directory aggregation |
+| [types.h](./types.h) · [stats.cpp](./stats.cpp) | `DirEntry::is_file` distinguishes files from directories. Extension totals, categories and largest-file lists are merged here |
+| [output.cpp](./output.cpp) · [tui.cpp](./tui.cpp) · [tips.cpp](./tips.cpp) | Reports, the terminal interface, folding, colors and scan tips |
+| [CMakeLists.txt](./CMakeLists.txt) · [build.bat](./build.bat) | C++11 build and platform selection |
 
-Traditional approaches convert the entire filename to UTF-8 before finding `.`, but most filenames are long while extensions are short. The optimized version scans backward for `.` directly in `wchar_t` and only converts the extension (typically 3-4 bytes):
+### Traversal and workers
 
-```cpp
-static std::string get_extension(const wchar_t* name) {
-    const wchar_t* dot = NULL;
-    for (const wchar_t* p = name; *p; p++) {
-        if (*p == L'.') dot = p;  // Find last '.'
-    }
-    if (!dot || dot == name) return "";
+- **macOS** uses `getattrlistbulk` to read names, types and logical sizes in batches. If the first bulk read fails, it opens a separate directory descriptor for `readdir` and `fstatat`. Long paths can be opened one component at a time with `openat`.
+- **Windows** tries the MFT fast path at NTFS volume roots for regular reports. The interactive browser can also try it in NTFS subdirectories. Failure falls back to ordinary traversal.
+- **Regular reports** count files at the root first, then distribute immediate subdirectories via an atomic index. Workers traverse subtrees using explicit stacks. Automatic worker counts are limited by the number of immediate subdirectories and capped at 32. Increasing `-w` cannot split a single large subtree across more workers.
+- **Progress** tracks completed immediate subdirectories rather than bytes. The regular report updates progress at most once every 100 ms. The final task wakes the main thread immediately.
 
-    // Fast path: 99.9% of extensions are ASCII
-    if (all_ascii && len < 16) {
-        char buf[16];
-        for (int i = 0; i < len; i++) {
-            char c = (char)dot[i];
-            buf[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c;  // Manual tolower
-        }
-        return std::string(buf);
-    }
-    // Slow path: non-ASCII extensions (extremely rare)
-    ...
-}
-```
+### Large files and categories
 
-**Effect**: Eliminates a `WideCharToMultiByte` system call per file.
-
-### 2. File Type Classification
-
-Files are automatically categorized by extension during scanning for quick identification of space usage:
+When a macOS report requests `-t N`, each worker maintains a min-heap with at most N candidates and constructs a full path only when a file qualifies. Files at the root participate in the final merge. Regular Windows traversal uses a sorted candidate list. The macOS browser collects direct filenames for the current level. Pressing `T` starts a separate background traversal.
 
 | Category | Example Extensions |
 |------|-----------|
@@ -323,282 +190,45 @@ Files are automatically categorized by extension during scanning for quick ident
 | Design | psd, ai, sketch, fig, xcf |
 | Other | Anything not matching the above |
 
-### 3. Top-N Maintenance
+### Rendering and caching
 
-On macOS each worker keeps a min-heap of up to N candidates. The scanner builds a full path only for a qualifying file, then merges candidates after the scan. The example below covers Windows.
+Bars are green up to 100 MiB, turn yellow near 500 MiB and reach red at 1 GiB. Several large directories can all be red. Length is relative to the largest item in each group. Names are clipped by display columns, including wide CJK characters. The VT renderer updates changed lines and redraws the full screen on resize. Legacy Windows consoles have a separate `WriteConsoleOutputW` path.
 
-Maintains a sorted vector of size N. New files are only inserted when larger than the smallest element:
+The macOS browser uses system dispatch queues. Changing folders cancels unfinished work and isolates results from the previous folder. On exit, the browser waits up to 200 ms for the background group. Regular reports wait for their scan workers to finish.
 
-```cpp
-if ((int)result.top_files.size() < top_n) {
-    // Not full: append, sort once when full
-    result.top_files.push_back(fi);
-    if ((int)result.top_files.size() == top_n)
-        std::sort(result.top_files.begin(), result.top_files.end(),
-                  [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
-} else if (fsize > result.top_files.back().size) {
-    // Full: replace smallest, bubble up
-    result.top_files.back() = fi;
-    for (int i = (int)result.top_files.size() - 1; i > 0; i--) {
-        if (result.top_files[i].size > result.top_files[i-1].size)
-            std::swap(result.top_files[i], result.top_files[i-1]);
-        else break;  // Early termination
-    }
-}
-```
+### Windows MFT fast path
 
-**Complexity**: O(1) check + O(N) worst-case bubble, practically always O(1).
-
-### 4. Lock-Free Task Distribution
-
-Worker threads fetch task indices via `atomic<int>` increment — no lock contention:
-
-```cpp
-std::atomic<int> next_index(0);
-
-// Worker thread
-for (;;) {
-    int i = next_index.fetch_add(1);  // Atomic increment, returns old value
-    if (i >= total_count) break;
-    auto& entry = folders[i];
-    long long before = result.stats.size;
-    accumulate_dir_size(result, join_path(target_scan, entry.name.c_str()), opts.top_n);
-    entry.size = result.stats.size - before;
-    prog.bytes_so_far.fetch_add(entry.size);
-    prog.done_count.fetch_add(1);
-}
-```
-
-**Advantage**: Lighter than a mutex-queue, ideal for coarse-grained tasks.
-
-### 5. RGB Gradient Color Algorithm
-
-Uses 24-bit true color (`\x1b[38;2;R;G;Bm`) with a three-stage gradient:
-
-```cpp
-int r, g;
-long long mb = bytes / (1024 * 1024);
-
-if (mb <= 100) {
-    r = 0; g = 200;                              // Pure green
-} else if (mb <= 500) {
-    double t = (double)(mb - 100) / 400.0;
-    r = (int)(255 * t);                           // Green → Yellow
-    g = 200 + (int)(55 * t);
-} else if (mb <= 1024) {
-    double t = (double)(mb - 500) / 524.0;
-    r = 255; g = 255 - (int)(255 * t);            // Yellow → Red
-} else {
-    r = 255; g = 0;                               // Pure red
-}
-```
-
-### 6. Smart Collapsing Decision
-
-Empty directories are hidden by default. If at least 40% of subdirectories reach 5 MB, smaller ones are collapsed. Use `-a` to reveal them all.
-
-```cpp
-// threshold comes from fold_threshold(folders)
-if (!show_all && fsize < threshold) {
-    small_folders.push_back(folders[i]);
-}
-```
-
-**Design decisions**:
-- 0B directories: empty or permission-denied, hidden by default
-- 40% threshold: collapse when nearly half the dirs are large
-- Minimum 3 directories: collapsing 2 directories is pointless
-
-### 7. Iterative DFS (No Recursion)
-
-Uses `std::vector` as a stack to avoid stack overflow from deep directory recursion:
-
-```cpp
-std::vector<std::wstring> stack;
-stack.reserve(256);  // Pre-allocate
-stack.push_back(root);
-
-while (!stack.empty()) {
-    std::wstring dir = std::move(stack.back());
-    stack.pop_back();
-    // ... enumerate children, push_back new directories
-}
-```
-
-### 8. Progress Bar Animation
-
-Main thread refreshes progress every 100ms using `\x1b[2K\r` to clear and rewrite the line:
-
-```cpp
-while (prog.done_count.load() < total_count && !g_interrupted.load()) {
-    update_progress(prog, std::cout, ansi);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-}
-```
-
-Format: `[██████►       ] 42/100  3.2 GB`
-
-### 9. Thread Safety: Atomic DirEntry
-
-In TUI mode, the scan thread writes `DirEntry`'s `size`/`files`/`dirs` while the render thread reads the same fields. All use `std::atomic` + `memory_order_relaxed`:
-
-```cpp
-struct DirEntry {
-    std::wstring name;
-    std::atomic<long long> size;
-    std::atomic<unsigned long long> files;
-    std::atomic<unsigned long long> dirs;
-};
-
-// Scan thread writes
-state.entries[j].size.store(scan_result.stats.size, std::memory_order_relaxed);
-
-// Render thread reads
-long long e_size = e.size.load(std::memory_order_relaxed);
-```
-
-**Design rationale**: `relaxed` instead of `seq_cst` because reads/writes don't need global ordering — just atomicity. On x86, aligned 64-bit load/store is naturally atomic, so `relaxed` is zero-cost. `scan_cache` (`std::map`) access is protected by `std::mutex`.
-
-### 10. Atomic Rendering: WriteConsoleOutputW
-
-TUI uses `WriteConsoleOutputW` to write characters and attributes in a single call, eliminating flicker between separate writes:
-
-```cpp
-std::vector<CHAR_INFO> ci(w * h);
-for (int i = 0; i < w * h; i++) {
-    ci[i].Char.UnicodeChar = chars[i];
-    ci[i].Attributes = attrs[i];
-}
-COORD buf_size = {(SHORT)w, (SHORT)h};
-SMALL_RECT region = {0, 0, (SHORT)(w - 1), (SHORT)(h - 1)};
-WriteConsoleOutputW(g_tui_buffer, ci.data(), buf_size, {0,0}, &region);
-```
-
-### 11. CJK Wide Character Truncation
-
-CJK characters occupy 2 columns in the terminal. Plain `string::size()` can't reflect actual display width. Both TUI and text reports handle CJK-aware truncation:
-
-```cpp
-// Calculate display width (CJK = 2 columns)
-int dw = 0;
-for (size_t i = 0; i < name.size(); i++) {
-    wchar_t ch = name[i];
-    dw += (ch >= 0x4E00 && ch <= 0x9FFF) ||  // CJK Unified
-          (ch >= 0x3000 && ch <= 0x30FF) ||  // CJK Symbols
-          (ch >= 0xFF00 && ch <= 0xFFEF) ||  // Fullwidth
-          (ch >= 0xAC00 && ch <= 0xD7AF) ? 2 : 1;  // Hangul
-}
-```
-
-### 12. Thread Timeout Exit
-
-Scan threads may hang on slow network drives or disconnected USB devices. Destructors and directory switching use `WaitForSingleObject` with timeouts:
-
-```cpp
-static void join_with_timeout(std::thread& t, DWORD timeout_ms) {
-    if (!t.joinable()) return;
-    HANDLE h = (HANDLE)t.native_handle();
-    if (WaitForSingleObject(h, timeout_ms) == WAIT_TIMEOUT) {
-        t.detach();  // Timeout: detach to avoid deadlock
-    } else {
-        t.join();
-    }
-}
-```
-
-**Timeouts**: 5s for directory switching, 3s for program exit.
-
-### 13. Adaptive Terminal Width
-
-Text report bar widths and separator lengths dynamically adapt to actual terminal width:
-
-```cpp
-CONSOLE_SCREEN_BUFFER_INFO info;
-GetConsoleScreenBufferInfo(hOut, &info);
-int console_w = info.srWindow.Right - info.srWindow.Left + 1;
-int bar_max = console_w - name_w - 22;  // Subtract name, size, percentage, spacing
-bar_max = std::min(60, std::max(10, bar_max));
-```
-
-### 14. MFT Direct Read: NTFS Fast Scan
-
-When scanning any directory on an NTFS volume, the MFT fast path is automatically enabled, bypassing recursive directory traversal. Scanning runs in a background thread, keeping the UI responsive.
-
-**How it works**: NTFS's MFT (Master File Table) records metadata for all files on the volume. Three-stage pipeline:
-
-1. **Enumerate** — `FSCTL_ENUM_USN_DATA` retrieves all file/directory refs + parent refs + names + attributes
-2. **Read sizes** — Read the `$DATA` attribute from MFT records to get logical size (not allocated size)
-3. **Build tree** — Walk parent chains to build the directory tree, accumulating recursive sizes and file counts
-
-```cpp
-// 1. Enumerate all MFT entries (USN journal)
-DeviceIoControl(vol, FSCTL_ENUM_USN_DATA, &med, ...);
-// → file_ref & 0x0000FFFFFFFFFFFF (strip sequence number)
-
-// 2. Read file sizes (hybrid strategy)
-if (mft_size <= 512MB) {
-    // Bulk read: sequential read of entire MFT file (HDD-friendly)
-    ReadFile(vol, chunk_buf, 1MB, ...);
-} else {
-    // Per-record: random 1KB reads (SSD is fast enough)
-    ReadFile(vol, rec_buf, 1024, ...);
-}
-// Parse $DATA attribute → data_size (logical size, matches FindFirstFile)
-
-// 3. Accumulate along parent chain
-while (parent >= 0) {
-    dir_sizes[parent] += file_size;   // Recursive size
-    dir_files[parent]++;              // Recursive file count
-    parent = dir_parent[parent];
-}
-```
-
-**MinGW compatibility**: MinGW's `winioctl.h` lacks USN-related struct definitions. `MFT_ENUM_DATA_V0`, `USN_RECORD_V2`, and related control codes are manually declared. `NTFS_VOLUME_DATA_BUFFER` has existing definitions and is used directly.
-
-**Performance**: ~2-5s on NVMe SSD (650K files), runs in background without blocking UI. On HDD, the bulk read strategy avoids random I/O, providing significant speedup. Results are cached in `scan_cache`; navigating to subdirectories with cached results displays instantly.
-
-**Scope**: Any directory on an NTFS volume uses the MFT fast path. If MFT reading fails (e.g., insufficient permissions), it automatically falls back to normal multi-threaded traversal.
-
-### 15. TUI Rendering Optimization
-
-- **Pre-computed VT escape sequences**: Common colors (borders, text, highlight, selection background) are defined as `static const std::wstring` at compile time, avoiding repeated `\x1b[38;2;R;G;Bm` string assembly per frame. Only gradient bar colors are computed dynamically.
-- **O(1) cache lookup**: `scan_cache`, `folder_map`, etc. use `std::unordered_map` instead of `std::map`, reducing directory navigation lookup from O(log n) to O(1).
-- **Line-diff rendering**: The VT rendering path maintains a `prev_lines` buffer, only repainting changed lines to reduce terminal I/O.
+1. Enumerate file references, parent references, names and attributes with `FSCTL_ENUM_USN_DATA`.
+2. Read logical sizes from the `$DATA` attributes in MFT records. The scanner switches between bulk and individual reads at a 512 MiB threshold.
+3. Walk parent references to accumulate sizes and file counts for each directory. See [mft.cpp](./mft.cpp) for structures and compatibility handling.
 
 </details>
 
-## Skipped Directories
+<details>
+<summary>Original Windows benchmarks and tool comparison</summary>
 
-Skipped by default: `$RECYCLE.BIN`, `System Volume Information`, `$WinREAgent`, `Recovery`, `PerfLogs`, and reparse points (symlinks/junctions).
+The original project recorded these samples on Windows 11 with an NVMe SSD. File distribution, storage and system caches affect elapsed time. These figures do not predict macOS scan times.
 
-Note: `.`-prefixed folders (e.g. `.cache`, `.git`, `.gradle`) are normal directories on Windows and are scanned and counted normally.
+|Directory Size|Files|Time|Mode|
+|-|-|-|-|
+|2.2 GB|892|0.1s|Normal scan|
+|106 GB (`C:\`)|650K|≈7 s|MFT direct read|
+|207 GB (`D:\`)|480K|≈15 s|Normal scan|
 
-Use `-v` to see which directories were skipped.
+|Feature|SpaceMap|WinDirStat|TreeSize Free|du (GNU)|
+|-|-|-|-|-|
+|Price|Free & open-source (MIT)|Free|Free (limited features)|Free|
+|Startup|Instant|Slow (scans first)|Fast-ish|Instant|
+|Colors/Charts|Gradient + █ bars|Yes, but GUI|Yes, but GUI|None|
+|Interactive|Yes (TUI)|Yes (GUI)|Yes (GUI)|None|
+|CLI-native|Yes|Needs GUI|Needs GUI|Yes|
+|Dependencies|None (single executable)|Requires install|Requires install|Requires install|
+|Performance|Multi-threaded + MFT direct read, 2-5s/NTFS|Slow|MFT direct read, fast|Single-threaded|
+|File type stats|✓|✓|✗ (Pro only)|✗|
+|Scripting|✓ (native CLI)|✗|✗|✓|
 
-## Compatibility
-
-### Terminal Color Support
-
-| Terminal | ANSI Support | Expected Behavior |
-|------|----------|----------|
-| macOS Terminal (true color) | ✓ | RGB gradients + Unicode |
-| Windows Terminal | ✓ | Full color + Unicode |
-| PowerShell 7+ | ✓ | Full color + Unicode |
-| cmd.exe (Win10 1511+) | ✓ | Full color + Unicode |
-| cmd.exe (older Win10) | ✗ | Plain text, █ bars |
-| VS Code Terminal | ✓ | Full color + Unicode |
-
-### Compiler Compatibility
-
-Compatible with C++11. Does NOT use:
-
-- `std::filesystem` (C++17)
-- `std::optional` (C++17)
-- Structured bindings (C++17)
-- `if constexpr` (C++17)
-- `std::make_unique` (C++14)
-- Generic lambdas (C++14)
+</details>
 
 ## License
 
-MIT License
+[MIT License](./LICENSE)
