@@ -151,7 +151,12 @@ map.exe -i D:\
 |`S`|Toggle sort order|
 |`A`|Show/hide collapsed small directories|
 |`T`|View largest files in current directory (async, non-blocking)|
-|`Q`|Quit|
+|`Ctrl+C`|Copy the absolute path of the selected folder or file in the macOS TUI|
+|`Q` / `Esc`|Quit|
+
+On macOS, when files directly in the current folder outweigh all subfolders combined, `map -i` lists both. File extensions stay visible and directories end in `/`. `Enter` opens directories only. `T` still lists the largest files across the subtree.
+
+`⌘C` also works when forwarded by the terminal. If iTerm2 uses it to copy selected text, use `Ctrl+C`. In a regular scan, `Ctrl+C` still interrupts `map`.
 
 Show Top 10 largest files:
 ```bat
@@ -187,7 +192,7 @@ NTFS volume root directories automatically use the MFT fast path (`FSCTL_ENUM_US
 - **Double-click friendly** — Double-click `map.command` or `map.exe` and press `i` after the scan to browse
 - **Thread-safe** — Atomic operations protect concurrent reads/writes, no data races
 - **Graceful exit** — Timeout mechanisms prevent hangs on slow drives
-- **Ctrl+C friendly** — Interrupt anytime
+- **Ctrl+C friendly** — Interrupt a regular scan or copy a path in the macOS TUI
 - **Zero dependencies** — One executable with only system libraries
 
 ## Project Structure
