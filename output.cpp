@@ -158,6 +158,12 @@ void print_help(std::ostream& out) {
         << "    -v, --verbose        Show skipped/error directories\n"
         << "        --no-color       Disable ANSI colors\n"
         << "    -h, --help           Show this help\n"
+#ifdef __APPLE__
+        << "\n  Interactive keys:\n"
+        << "    Enter open   Backspace back   S sort   A all   T top files   Q quit\n"
+        << "    Space preview file   O reveal in Finder   Ctrl+C copy path\n"
+        << "    R rescan directory   B inspect .app\n"
+#endif
         << std::endl;
 }
 

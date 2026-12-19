@@ -87,7 +87,7 @@ map -v -t 20 -o ../spacemap-report.txt
 
 ## Interactive browsing
 
-The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select a row with the arrow keys. To locate a large file, press `T`, select the file, press `Ctrl+C` to copy its path and press `T` again to return.
+The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select a row with the arrow keys. Press `T` to find large files, select one, then press Space to preview it or `O` to reveal it in Finder. Back in the terminal, press `T` again to return.
 
 | Key | Action |
 | --- | --- |
@@ -97,8 +97,21 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 | `S` | Switch between sorting by size and by name |
 | `A` | On macOS, show or hide folded folders, including zero-byte folders |
 | `T` | Load the largest files across the current tree in the background. On macOS the default is 20. Press again to return |
+| `Space` | On macOS, preview a file with Quick Look in a mixed list or the largest-files view |
+| `O` | On macOS, reveal the selected file or directory in Finder, including files in the largest-files view |
+| `R` | On macOS, bypass caches and rescan the current directory. Keeps the selection when possible. From the largest-files view, returns to the directory |
+| `B` | Inspect a selected macOS `.app`. Press `B` or Backspace to return |
+| `←` / `→` | Only when `← History` appears. Move to older or newer local Time Machine snapshots |
 | `Ctrl+C` | Copy the selected item’s absolute path in the macOS browser, including in the largest-files view |
 | `Q` / `Esc` | Quit the browser |
+
+**What takes up space inside an app?** Run `map -i /Applications` on macOS, select an app and press `B`. The table breaks the bundle down into frameworks, resources, executables, localizations, plug-ins and other files. Nested `.lproj` folders count only toward localizations. Enter still browses the bundle like any other folder.
+
+`Universal (N)` means SpaceMap found N universal binaries. The `arm64` and `x86_64` rows sum the Apple silicon and Intel slices respectively. These bytes are already included in the component totals. Only `B` reads candidate binary headers, skipping offline placeholders for architecture counts. SpaceMap never launches or modifies the app.
+
+**What changed?** When `← History` appears, press `←` to start with the latest snapshot. The table shows only changes in size. `[Files here]` groups files directly in this folder. `Size` comes from a fresh scan when you enter the comparison. `Change` subtracts the selected snapshot from that size, so `+2.00 GB` means the folder grew by 2 GiB. Moving between snapshots keeps the same baseline. Press Backspace or move right past the latest snapshot to return. `Partial` flags incomplete results. The comparison omits subtrees with read errors.
+
+[Local Time Machine snapshots](https://support.apple.com/guide/mac-help/mh35933/mac) require APFS and automatic backups. SpaceMap uses only snapshots already mounted read-only from the same volume with a readable matching directory. Without one, the history control stays hidden. SpaceMap never creates or mounts snapshots or requests elevated privileges. After mounts change, press `R` in the directory view to check again.
 
 **When do files appear?** Once the current level finishes scanning, macOS compares the combined size of files at this level with the recursive size of all subdirectories. When the files outweigh the subdirectories, both appear in one sorted list. Directory names end in `/` and long filenames keep their suffixes. Folders containing only files show them directly. A tie keeps the directory view.
 
@@ -133,7 +146,7 @@ map
 map -i
 ```
 
-Press `Q` to leave the previous session, then run both commands in the folder to update. Navigating inside the browser leaves the shell in its original directory. To refresh a different folder, pass the same target path to both commands.
+Press `R` in the macOS browser to rescan the current directory and invalidate cached ancestors and descendants in this session. To update the report cache too, quit and run the two commands above in the target folder.
 
 | Command | What it reads |
 | --- | --- |
@@ -149,7 +162,7 @@ On macOS the snapshot is `spacemap_cache.json` in the user’s private temporary
 python3 tests/macos.py build/map
 ```
 
-Run from the project root. Temporary fixtures and a pseudo-terminal exercise working-directory selection, Unicode names, link cycles, caching, text export, mixed-list thresholds, themes and terminal restoration. The shortcut tests use an empty selection so the clipboard stays untouched. A successful run prints `macOS CLI, cache, TUI and launch checks passed`. Running SpaceMap does not require Python.
+Run from the project root. Temporary fixtures and a pseudo-terminal exercise working-directory selection, Unicode names, link cycles, caching, text export, mixed-list thresholds, refresh, app components, architecture slices, themes and terminal restoration. The tests leave the clipboard untouched and never open Finder or Quick Look. A successful run prints `macOS CLI, cache, TUI and launch checks passed`. Running SpaceMap does not require Python.
 
 <details>
 <summary>Scanning, aggregation and rendering</summary>
@@ -159,6 +172,8 @@ Run from the project root. Temporary fixtures and a pseudo-terminal exercise wor
 | [map.cpp](./map.cpp) | Arguments, paths, report snapshots, work distribution and file output |
 | [macos/scanner.cpp](./macos/scanner.cpp) | Bulk metadata reads, fallback traversal, long paths, direct files and largest-file candidates |
 | [macos/terminal.cpp](./macos/terminal.cpp) | Background scans, navigation, keys, path copying, background queries and terminal restoration |
+| [macos/bundle.cpp](./macos/bundle.cpp) | App components and universal Mach-O slices |
+| [macos/history.cpp](./macos/history.cpp) | Readable local snapshots and directory size changes |
 | [scanner.cpp](./scanner.cpp) | Regular Windows traversal, worker count, display width and progress |
 | [mft.cpp](./mft.cpp) | Windows NTFS MFT reads and directory aggregation |
 | [types.h](./types.h) · [stats.cpp](./stats.cpp) | `DirEntry::is_file` distinguishes files from directories. Extension totals, categories and largest-file lists are merged here |
