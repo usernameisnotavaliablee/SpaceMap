@@ -9,6 +9,9 @@
 #include <sstream>
 #include <iomanip>
 #include <chrono>
+#ifdef __APPLE__
+#include "macos/detail.h"
+#endif
 
 #ifdef _WIN32
 static HANDLE g_tui_buffer = INVALID_HANDLE_VALUE;
@@ -631,6 +634,13 @@ void tui_render_vt(TuiState& state, int w, int h,
         std::wstring line;
         line += colors.border + L"\u2502 " + colors.stat;
         std::wstring count = std::to_wstring(total_dirs) + (total_dirs == 1 ? L" dir" : L" dirs");
+#ifdef __APPLE__
+        if (state.detail) {
+            count = is_top_loading ? L"Loading..." : state.detail->summary;
+            if (!is_top_loading && state.detail->partial) count = L"Partial  " + count;
+            count = fit_columns(count, w - 4);
+        }
+#endif
         line += count;
         int used = (int)count.size();
         auto stat = [&](const std::wstring& item) {
@@ -797,6 +807,14 @@ void tui_render_vt(TuiState& state, int w, int h,
         const DirEntry& e = entries_copy[idx];
         long long e_size = e.size.load(std::memory_order_relaxed);
         bool is_sel = (idx == selected_index);
+#ifdef __APPLE__
+        if (state.detail && idx == state.detail->slices) {
+            line += colors.border + L"│ " + colors.stat + column(e.name + L"  ·  included above", w - 4, false);
+            line += rst + colors.border + L" │";
+            cur_lines.push_back(line);
+            continue;
+        }
+#endif
 
         if (is_sel) line += VT_BG_SEL;
         line += colors.border + L"\u2502 " + rst;
@@ -881,19 +899,22 @@ void tui_render_vt(TuiState& state, int w, int h,
                              : L"Q|ENTER|BKSP|S|T";
         }
 #ifdef __APPLE__
-        if (show_top_files) {
+        if (state.detail) {
+            hint = w >= 48 ? L"Q: Quit  B / ⌫: Back  ↑↓: Navigate" : L"Q Quit  B Back  ↑↓";
+        } else if (show_top_files) {
             hint = w >= 60 ? L"Q: Quit  T: Back  Space: Preview  O: Finder  Ctrl+C: Copy"
                  : w >= 47 ? L"Q Quit  T Back  Space View  O Find  ^C Copy"
                            : L"Q|T|Space|O|^C";
         } else if (!is_scanning) {
             bool file = !entries_copy.empty() && entries_copy[selected_index].is_file;
-            std::wstring action = file ? L"Space: Preview" : L"Enter: Open";
+            bool app = !entries_copy.empty() && !file && app_name(entries_copy[selected_index].name);
+            std::wstring action = file ? L"Space: Preview" : app ? L"B: App details" : L"Enter: Open";
             hint = L"Q: Quit  " + action + L"  ⌫: Back  S: Sort  A: All  T: Top  R: Refresh  O: Finder  Ctrl+C: Copy";
             if (display_width(hint) > w - 4)
-                hint = L"Q Quit  " + (file ? std::wstring(L"Space View") : L"Enter Open") +
+                hint = L"Q Quit  " + std::wstring(file ? L"Space View" : app ? L"B App" : L"Enter Open") +
                        L"  ⌫ Back  S Sort  A All  T Top  R Refresh  O Find  ^C Copy";
             if (display_width(hint) > w - 4)
-                hint = file ? L"Q|Space|⌫|S|A|T|R|O|^C" : L"Q|Enter|⌫|S|A|T|R|O|^C";
+                hint = file ? L"Q|Space|⌫|S|A|T|R|O|^C" : app ? L"Q|B|⌫|S|A|T|R|O|^C" : L"Q|Enter|⌫|S|A|T|R|O|^C";
         }
         if (!state.notice.empty()) {
             hint = state.notice;

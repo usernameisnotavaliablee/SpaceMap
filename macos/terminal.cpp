@@ -2,6 +2,7 @@
 #include "scanner.h"
 #include "output.h"
 #include "tips.h"
+#include "detail.h"
 #include <dispatch/dispatch.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -254,6 +255,8 @@ struct Browser {
     const CliOptions& opts;
     dispatch_group_t work = dispatch_group_create();
     std::shared_ptr<Scan> current, top;
+    std::shared_ptr<Detail> detail;
+    int detail_index = 0, detail_scroll = 0;
     std::unordered_map<std::wstring, std::shared_ptr<Scan>> cache;
     std::wstring path, trail, reselect;
     SystemAction preview, finder;
@@ -281,6 +284,7 @@ struct Browser {
 
     ~Browser() {
         if (preview.pid) kill(preview.pid, SIGTERM);
+        if (detail) detail->cancel = true;
         if (current) current->cancel = true;
         if (top) top->cancel = true;
         // Only self-contained scans can outlive a slow/unresponsive volume.
@@ -342,6 +346,19 @@ struct Browser {
         });
     }
 
+    void show_app() {
+        if (visible.empty() || visible[selected].is_file || !app_name(visible[selected].name))
+            return notify(L"Select an .app folder");
+        auto job = std::make_shared<Detail>();
+        job->path = join_path(path, visible[selected].name.c_str());
+        detail = job;
+        detail_index = detail_scroll = 0;
+        dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            inspect_app(*job);
+            job->ready = true;
+        });
+    }
+
     void refresh(int completed) {
         if (completed < 0) return;
         frame.completed = completed;
@@ -385,6 +402,17 @@ struct Browser {
             return;
         }
         static const std::vector<FileInfo> empty;
+        if (detail) {
+            static const std::vector<DirEntry> blank;
+            TuiState panel = frame;
+            panel.detail = detail.get();
+            panel.total_size = loading ? 0 : detail->total;
+            panel.file_count = 0;
+            tui_render_vt(panel, width, height, detail_index, detail_scroll, breadcrumb(detail->path),
+                          false, false, loading, loading ? blank : detail->rows, empty);
+            frame.redraw = false;
+            return;
+        }
         tui_render_vt(frame, width, height, top ? top_selected : selected, top ? top_scroll : scroll,
                       trail, !!top, frame.completed < frame.total_dirs, loading, visible,
                       top && !loading ? top->top : empty);
@@ -413,6 +441,17 @@ struct Browser {
 
     void key(int ch) {
         frame.notice.clear();
+        if (detail) {
+            if (ch == 'b' || ch == 'B' || ch == 127 || ch == 8) {
+                detail->cancel = true;
+                detail.reset();
+            } else if ((ch == up || ch == down) && detail->ready) {
+                int next = detail_index + (ch == up ? -1 : 1);
+                if (next == detail->slices) next += ch == up ? -1 : 1;
+                if (next >= 0 && next < (int)detail->rows.size()) detail_index = next;
+            }
+            return;
+        }
         if (ch == 3 || ch == ' ' || ch == 'o' || ch == 'O') {
             act_on_selection(ch);
         } else if (ch == 'r' || ch == 'R') {
@@ -438,6 +477,8 @@ struct Browser {
             refresh(current->completed);
         } else if (ch == 't' || ch == 'T') {
             show_top();
+        } else if (ch == 'b' || ch == 'B') {
+            show_app();
         }
     }
 
@@ -459,7 +500,7 @@ struct Browser {
                 dirty = true;
             }
             bool scanning = frame.completed < frame.total_dirs;
-            bool loading = top && !top->done();
+            bool loading = detail ? !detail->ready : top && !top->done();
             long long tip = (now_ms() - frame.scan_start_ms) / 2500;
             if (dirty || was_loading != loading || (scanning && last_tip != tip)) draw(loading);
             was_loading = loading;

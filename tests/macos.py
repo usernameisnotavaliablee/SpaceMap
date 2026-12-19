@@ -163,6 +163,42 @@ def check(app, tmp):
         (b"\x1b[B\rs", "B.iso"), (b"q", "\x1b[?1049l")])
     terminal([app, "-i"], child, env, [
         (b"", "inner.db"), (b"\r\x7f", "A.app/"), (b"q", "\x1b[?1049l")])
+    packages = tmp / "applications"
+    contents = packages / "小测试.App" / "Contents"
+    for item, amount in [("Resources/bg.png", 45), ("Resources/zh.lproj/a", 125),
+                         ("Frameworks/Lib.framework/en.lproj/b", 76),
+                         ("Frameworks/Lib.framework/data", 73), ("PlugIns/a", 150),
+                         ("Info.plist", 177)]:
+        dest = contents / item
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"x" * amount)
+    (contents / "Resources/alias").symlink_to(tree)
+    binaries = contents / "MacOS"
+    binaries.mkdir()
+    # A 32- or 64-bit fat table can describe the same two Mach-O slices.
+    def universal(wide):
+        header = struct.pack(">II", 0xcafebabf if wide else 0xcafebabe, 2)
+        payload = bytearray(832)
+        for cpu, start, length in [(0x100000c, 256, 133), (0x1000007, 512, 320)]:
+            header += (struct.pack(">IIQQII", cpu, 0, start, length, 8, 0) if wide else
+                       struct.pack(">IIIII", cpu, 0, start, length, 8))
+            struct.pack_into("<IIIIIIII", payload, start, 0xfeedfacf, cpu, 0, 2, 0, 0, 0, 0)
+        payload[:len(header)] = header
+        return payload
+    (binaries / "main").write_bytes(universal(False))
+    (binaries / "second").write_bytes(universal(True))
+    (binaries / "truncated").write_bytes(universal(True)[:-1])
+    screen = terminal([app, "-i"], packages, env, [
+        (b"", "B: App details"), (b"b", "App breakdown"), (b"", "Universal (2)"),
+        (b"", "arm64"), (b"", "266 B"), (b"", "x86_64"), (b"", "640 B"),
+        (b"\x7f", "B: App details"), (b"B", "App breakdown"), (b"b", "B: App details"),
+        (b"\r", "Contents"), (b"b", "Select an .app folder"), (b"q", "\x1b[?1049l")])
+    plain = re.sub(rb"\x1b\[[\d;]*m", b"", screen).decode()
+    for label, amount in [("Localizations", "201 B"), ("Resources", "45.0 B"),
+                          ("Frameworks", "73.0 B"), ("Plug-ins", "150 B"),
+                          ("Executables", "2.44 KB"), ("Other", "177 B")]:
+        assert re.search(label + r"\s*│\s*" + amount, plain)
+    assert "3.07 KB total" in plain
     iterm = dict(env, TERM_PROGRAM="iTerm.app", COLORFGBG="15;0")
     iterm.pop("TMUX", None)
     # A terminal reply outranks a stale environment hint, even in the file view.
