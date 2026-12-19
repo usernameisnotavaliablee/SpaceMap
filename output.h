@@ -14,6 +14,7 @@ std::string escape_json(const std::string& s);
 std::string fmt_time(double seconds);
 
 void print_help(std::ostream& out);
+long long fold_threshold(const std::vector<DirEntry>& folders);
 
 void print_text_report(
     std::ostream& out,

@@ -58,6 +58,20 @@ struct TuiState {
 
 void tui_run(const std::wstring& initial_path, int top_n);
 #else
+struct TuiState {
+    bool color = true;
+    int tip_start = 0;
+    long long scan_start_ms = 0;
+    long long total_size = 0;
+    int total_dirs = 0;
+    int completed = 0;
+    bool redraw = true;
+};
+
+void tui_render_vt(TuiState& state, int width, int height, int selected, int& scroll,
+                   const std::wstring& breadcrumb, bool show_top, bool scanning,
+                   bool loading, const std::vector<DirEntry>& entries,
+                   const std::vector<FileInfo>& top_files);
 int tui_run(const CliOptions& opts);
 #endif
 

@@ -145,6 +145,15 @@ static void print_separator(std::ostream& out, bool ansi, int width) {
     }
 }
 
+long long fold_threshold(const std::vector<DirEntry>& folders) {
+    const long long threshold = 5LL * 1024 * 1024;
+    size_t big = 0;
+    for (const auto& folder : folders)
+        if (folder.size.load(std::memory_order_relaxed) >= threshold) ++big;
+    // Always fold zero-byte folders. Fold <5 MiB if at least 40% are large.
+    return folders.size() >= 3 && big * 5 >= folders.size() * 2 ? threshold : 1;
+}
+
 void print_text_report(
     std::ostream& out,
     const std::wstring& target,
@@ -165,15 +174,7 @@ void print_text_report(
 
     int console_w = console_width(120);
     int sep_width = console_w > 4 ? console_w - 4 : 76;
-    long long threshold = 5LL * 1024 * 1024; // 5MB
-
-    // Check if we should hide small folders (>=40% are >5MB)
-    int big_count = 0;
-    for (size_t i = 0; i < folders.size(); i++) {
-        if (folders[i].size.load(std::memory_order_relaxed) >= threshold) big_count++;
-    }
-    bool hide_small = !show_all && folders.size() >= 3 &&
-                      (double)big_count / folders.size() >= 0.4;
+    long long threshold = fold_threshold(folders);
 
     // Split into big and small folders
     std::vector<DirEntry> display_folders;
@@ -183,7 +184,7 @@ void print_text_report(
     for (size_t i = 0; i < folders.size(); i++) {
         long long fsize = folders[i].size.load(std::memory_order_relaxed);
         // Always hide 0B folders (unless show_all); additionally hide <5MB if threshold met
-        if (!show_all && (fsize == 0 || (hide_small && fsize < threshold))) {
+        if (!show_all && fsize < threshold) {
             small_folders.push_back(folders[i]);
             small_total += fsize;
         } else {

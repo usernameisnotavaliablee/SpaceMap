@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <chrono>
 
+#ifdef _WIN32
 static HANDLE g_tui_buffer = INVALID_HANDLE_VALUE;
 static HANDLE g_orig_buffer = INVALID_HANDLE_VALUE;
 static HANDLE g_input_handle = INVALID_HANDLE_VALUE;
@@ -29,22 +30,6 @@ static std::wstring tui_u8_to_w(const char* s) {
     MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
     return w;
 }
-
-// 按显示宽度(CJK算2列)把宽字符串截断到 max_cols，超出以 … 结尾
-static std::wstring tui_truncate_w(const std::wstring& s, int max_cols) {
-    if (max_cols <= 0) return std::wstring();
-    std::wstring out;
-    int cols = 0;
-    for (wchar_t ch : s) {
-        int cw = (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x30FF) ||
-                 (ch >= 0xFF00 && ch <= 0xFFEF) || (ch >= 0xAC00 && ch <= 0xD7AF) ? 2 : 1;
-        if (cols + cw > max_cols) { out += L'…'; break; }
-        out += ch;
-        cols += cw;
-    }
-    return out;
-}
-
 
 static void tui_init() {
     g_orig_buffer = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -517,6 +502,10 @@ static void tui_render_legacy(TuiState& state, int w, int h,
     SMALL_RECT write_region = { 0, 0, (SHORT)(w - 1), (SHORT)(h - 1) };
     WriteConsoleOutputW(g_tui_buffer, ci_buf.data(), buf_size, buf_origin, &write_region);
 }
+#else
+static std::wstring tui_u8_to_w(const char* s) { return utf8_to_wstring(s); }
+#endif
+
 // ---- VT render: 24-bit color with Unicode box drawing ----
 
 // Pre-computed color escape sequences (avoid per-frame heap allocations)
@@ -539,7 +528,7 @@ static const std::wstring VT_FG_YELLOWHI = L"\x1b[38;2;255;200;0m";
 static const std::wstring VT_FG_TEXTDIM = L"\x1b[38;2;200;200;200m";
 static const std::wstring VT_BG_SEL = L"\x1b[48;2;0;80;160m";
 
-static void tui_render_vt(TuiState& state, int w, int h,
+void tui_render_vt(TuiState& state, int w, int h,
     int selected_index, int& scroll_offset,
     const std::wstring& breadcrumb,
     bool show_top_files, bool is_scanning, bool is_top_loading,
@@ -549,6 +538,12 @@ static void tui_render_vt(TuiState& state, int w, int h,
     // Per-frame line buffer for diff-based incremental refresh
     static std::vector<std::wstring> prev_lines;
     static int prev_w = 0, prev_h = 0;
+#ifdef __APPLE__
+    if (state.redraw) {
+        prev_lines.clear();
+        state.redraw = false;
+    }
+#endif
     // Force full redraw if size changed
     if (w != prev_w || h != prev_h) {
         prev_lines.clear();
@@ -563,12 +558,10 @@ static void tui_render_vt(TuiState& state, int w, int h,
         return L"\x1b[38;2;" + std::to_wstring(r) + L";" + std::to_wstring(g) + L";" + std::to_wstring(b) + L"m";
     };
 
-    auto cjk_w = [](const std::wstring& s) -> int {
-        int d = 0;
-        for (wchar_t ch : s)
-            d += (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x30FF) ||
-                 (ch >= 0xFF00 && ch <= 0xFFEF) || (ch >= 0xAC00 && ch <= 0xD7AF) ? 2 : 1;
-        return d;
+    auto column = [](const std::wstring& text, int width, bool tail) {
+        std::wstring visible = fit_columns(text, width, tail);
+        visible.append(std::max(0, width - display_width(visible)), L' ');
+        return visible;
     };
 
     auto repeat_w = [](std::wstring& line, wchar_t ch, int n) {
@@ -577,8 +570,10 @@ static void tui_render_vt(TuiState& state, int w, int h,
 
     // ---- Compute stats ----
     long long max_size = 1;
+#ifdef _WIN32
     long long total_size = 0;
     int scanned_count = 0;
+    int total_dirs = (int)entries_copy.size();
     for (auto& e : entries_copy) {
         long long s = e.size.load(std::memory_order_relaxed);
         if (s > max_size) max_size = s;
@@ -586,27 +581,28 @@ static void tui_render_vt(TuiState& state, int w, int h,
         if (s > 0) scanned_count++;
     }
 
+#else
+    long long total_size = state.total_size;
+    int scanned_count = state.completed;
+    int total_dirs = state.total_dirs;
+    for (const auto& e : entries_copy)
+        max_size = std::max(max_size, e.size.load(std::memory_order_relaxed));
+#endif
     std::string tss = fmt_size(total_size);
     std::wstring total_str(tss.begin(), tss.end());
 
-    // Column layout
-    int name_w = 28;
+    // Allow one column for each of the four borders and three inner gutters.
+    int name_w = std::min(28, std::max(5, w - 30));
     int size_w = 10;
-    int bar_start = 2 + name_w + 1 + size_w + 1;
-    int bar_w = w - bar_start - 2;
-    if (bar_w < 4) bar_w = 4;
+    int bar_w = std::max(1, w - name_w - size_w - 7);
 
     // Line 0: Top border with breadcrumb
     {
         std::wstring line;
         line += VT_FG_BORDER + L"\u250c\u2500" + VT_FG_CYAN;
-        std::wstring bc = breadcrumb;
-        int bc_max = w - 14 - (int)total_str.size();
-        if (bc_max < 8) bc_max = 8;
-        if ((int)bc.size() > bc_max) bc = L"..." + bc.substr(bc.size() - bc_max + 3);
+        std::wstring bc = fit_columns(display_text(breadcrumb), w - 14 - (int)total_str.size(), true);
         line += bc;
-        int fill_w = w - 5 - cjk_w(bc) - (int)total_str.size();
-        if (fill_w < 1) fill_w = 1;
+        int fill_w = w - 6 - display_width(bc) - (int)total_str.size();
         line += VT_FG_DIM;
         for (int i = 0; i < fill_w; i++) line += L'\u2500';
         line += L' ' + VT_FG_WHITE + total_str + L' ' + VT_FG_BORDER + L"\u2500\u2510";
@@ -617,18 +613,30 @@ static void tui_render_vt(TuiState& state, int w, int h,
     {
         std::wstring line;
         line += VT_FG_BORDER + L"\u2502 " + VT_FG_STAT;
-        line += std::to_wstring(entries_copy.size()) + L" dirs";
-        line += VT_FG_SEP + L"  \u2502 " + VT_FG_STAT;
-        line += total_str + L" total";
-        if (is_scanning && (int)entries_copy.size() > 0) {
-            line += VT_FG_SEP + L"  \u2502 " + VT_FG_STAT;
-            int pct = scanned_count * 100 / (int)entries_copy.size();
-            line += std::to_wstring(scanned_count) + L"/" + std::to_wstring(entries_copy.size()) +
-                    L" (" + std::to_wstring(pct) + L"%)";
+        std::wstring count = std::to_wstring(total_dirs) + L" dirs";
+        line += count;
+        int used = (int)count.size();
+        auto stat = [&](const std::wstring& item) {
+            if (used + 4 + (int)item.size() > w - 4) return;
+            line += VT_FG_SEP + L"  \u2502 " + VT_FG_STAT + item;
+            used += 4 + (int)item.size();
+        };
+        stat(total_str + L" total");
+        if (is_scanning && total_dirs > 0) {
+            int pct = (int)(scanned_count * 100LL / total_dirs);
+            stat(std::to_wstring(scanned_count) + L"/" + std::to_wstring(total_dirs) +
+                 L" (" + std::to_wstring(pct) + L"%)");
         }
+        repeat_w(line, L' ', w - 4 - used);
         line += VT_FG_BORDER + L" \u2502";
         cur_lines.push_back(line);
     }
+
+    const int rows = std::max(1, h - 9);
+    int item_count = show_top_files ? (int)top_files_copy.size() : (int)entries_copy.size();
+    scroll_offset = std::min(scroll_offset, std::max(0, item_count - rows));
+    if (selected_index < scroll_offset) scroll_offset = selected_index;
+    if (selected_index >= scroll_offset + rows) scroll_offset = selected_index - rows + 1;
 
     if (show_top_files) {
         // Top files view in VT mode
@@ -645,11 +653,11 @@ static void tui_render_vt(TuiState& state, int w, int h,
             // Loading or empty state
             std::wstring line;
             line += VT_FG_BORDER + L"\u2502 " + VT_FG_TEXTDIM;
-            line += is_top_loading ? L"Loading..." : L"No files found.";
+            line += column(is_top_loading ? L"Loading..." : L"No files found.", w - 4, false);
             line += rst + VT_FG_BORDER + L" \u2502";
             cur_lines.push_back(line);
             // Fill remaining rows
-            int visible_rows = h - 8;
+            int visible_rows = h - 7;
             for (int i = 1; i < visible_rows; i++) {
                 std::wstring fline;
                 fline += VT_FG_BORDER + L"\u2502";
@@ -662,8 +670,8 @@ static void tui_render_vt(TuiState& state, int w, int h,
         {
             std::wstring line;
             line += L"\u2502 " + VT_FG_LABEL + L"Size";
-            for (int i = 4; i < 12; i++) line += L' ';
-            line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + L"Path";
+            for (int i = 4; i < 10; i++) line += L' ';
+            line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + column(L"Path", w - 16, false);
             line += rst + VT_FG_BORDER + L" \u2502";
             cur_lines.push_back(line);
         }
@@ -676,12 +684,7 @@ static void tui_render_vt(TuiState& state, int w, int h,
             cur_lines.push_back(line);
         }
 
-        int visible_rows = h - 8;
-        if (visible_rows < 1) visible_rows = 1;
-        if (selected_index < scroll_offset) scroll_offset = selected_index;
-        if (selected_index >= scroll_offset + visible_rows) scroll_offset = selected_index - visible_rows + 1;
-
-        for (int i = 0; i < visible_rows; i++) {
+        for (int i = 0; i < rows; i++) {
             std::wstring line;
             int idx = scroll_offset + i;
             if (idx >= (int)top_files_copy.size()) {
@@ -706,13 +709,8 @@ static void tui_render_vt(TuiState& state, int w, int h,
             line += VT_FG_BORDER + L"\u2502 " + rst;
 
             // Path (truncate to fit)
-            std::wstring fpath = fi.path;
-            int max_path_w = w - 16;
-            if (max_path_w < 10) max_path_w = 10;
-            if ((int)fpath.size() > max_path_w) {
-                fpath = L"..." + fpath.substr(fpath.size() - max_path_w + 3);
-            }
-            line += (is_sel ? VT_FG_WHITE : VT_FG_LABEL) + fpath;
+            line += (is_sel ? VT_FG_WHITE : VT_FG_LABEL) +
+                    column(display_text(fi.path), w - 16, true);
 
             if (is_sel) line += rst;
             line += VT_FG_BORDER + L" \u2502";
@@ -728,7 +726,7 @@ static void tui_render_vt(TuiState& state, int w, int h,
         line += L'\u252c';
         for (int i = 0; i < size_w; i++) line += L'\u2500';
         line += L'\u252c';
-        for (int i = 0; i < bar_w + 1; i++) line += L'\u2500';
+        for (int i = 0; i < bar_w + 2; i++) line += L'\u2500';
         line += rst + VT_FG_BORDER + L"\u2524";
         cur_lines.push_back(line);
     }
@@ -743,7 +741,7 @@ static void tui_render_vt(TuiState& state, int w, int h,
         for (int i = 0; i < sz_pad; i++) line += L' ';
         line += L"Size";
         for (int i = sz_pad + 4; i < size_w; i++) line += L' ';
-        line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + L"Distribution";
+        line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + column(L"Distribution", bar_w, false);
         line += rst + VT_FG_BORDER + L" \u2502";
         cur_lines.push_back(line);
     }
@@ -756,18 +754,13 @@ static void tui_render_vt(TuiState& state, int w, int h,
         line += L'\u253c';
         for (int i = 0; i < size_w; i++) line += L'\u2500';
         line += L'\u253c';
-        for (int i = 0; i < bar_w + 1; i++) line += L'\u2500';
+        for (int i = 0; i < bar_w + 2; i++) line += L'\u2500';
         line += rst + VT_FG_BORDER + L"\u2524";
         cur_lines.push_back(line);
     }
 
     // Lines 5..h-4: Entries
-    int visible_rows = h - 8;
-    if (visible_rows < 1) visible_rows = 1;
-    if (selected_index < scroll_offset) scroll_offset = selected_index;
-    if (selected_index >= scroll_offset + visible_rows) scroll_offset = selected_index - visible_rows + 1;
-
-    for (int i = 0; i < visible_rows; i++) {
+    for (int i = 0; i < rows; i++) {
         std::wstring line;
         int idx = scroll_offset + i;
         if (idx >= (int)entries_copy.size()) {
@@ -786,22 +779,8 @@ static void tui_render_vt(TuiState& state, int w, int h,
         line += VT_FG_BORDER + L"\u2502 " + rst;
 
         // Name
-        std::wstring dn = e.name;
-        int dnw = cjk_w(dn);
-        if (dnw > name_w) {
-            int w2 = 0; size_t cut = 0;
-            for (size_t ci = 0; ci < dn.size(); ci++) {
-                wchar_t ch = dn[ci];
-                w2 += (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x30FF) ||
-                      (ch >= 0xFF00 && ch <= 0xFFEF) || (ch >= 0xAC00 && ch <= 0xD7AF) ? 2 : 1;
-                if (w2 > name_w - 3) { cut = ci; break; }
-                cut = ci + 1;
-            }
-            dn = dn.substr(0, cut) + L"...";
-            dnw = name_w;
-        }
-        line += (is_sel ? VT_FG_WHITE : VT_FG_TEXT) + dn;
-        for (int p = dnw; p < name_w; p++) line += L' ';
+        line += (is_sel ? VT_FG_WHITE : VT_FG_TEXT) +
+                column(display_text(e.name), name_w, false);
         line += VT_FG_BORDER + L"\u2502" + rst;
 
         // Size
@@ -823,7 +802,7 @@ static void tui_render_vt(TuiState& state, int w, int h,
         if (e_size > 0 && max_size > 0) {
             int filled = (int)((double)e_size / max_size * bar_w);
             if (filled > bar_w) filled = bar_w;
-            if (filled < 0) filled = 0;
+            if (filled < 1) filled = 1;
 
             long long mb = e_size / (1024 * 1024);
             int r, g, b;
@@ -874,10 +853,14 @@ static void tui_render_vt(TuiState& state, int w, int h,
             hint = (w >= 74) ? L"Q: Quit  |  ENTER: Open  |  BKSP: Back  |  S: Sort  |  T: Top Files"
                              : L"Q|ENTER|BKSP|S|T";
         }
-        int max_hint = w - 5;
-        if ((int)hint.size() > max_hint && max_hint > 3)
-            hint = hint.substr(0, max_hint - 3) + L"...";
-        line += hint;
+#ifdef __APPLE__
+        if (!show_top_files && !is_scanning && !is_top_loading) {
+            hint = w >= 85 ? L"Q: Quit  |  ENTER: Open  |  BKSP: Back  |  S: Sort  |  A: All  |  T: Top Files"
+                 : w >= 64 ? L"Q: Quit | ENTER: Open | BKSP: Back | S: Sort | A: All | T: Top"
+                           : L"Q|ENTER|BKSP|S|A|T";
+        }
+#endif
+        line += column(hint, w - 4, false);
         line += rst + VT_FG_BORDER + L" \u2502";
         cur_lines.push_back(line);
     }
@@ -886,42 +869,36 @@ static void tui_render_vt(TuiState& state, int w, int h,
     {
         std::wstring line;
         line += L"\u2502 " + VT_FG_HINT;
-        if (is_scanning && entries_copy.size() > 0) {
-            int pct = scanned_count * 100 / (int)entries_copy.size();
-            int prog_w = w - 32;
-            if (prog_w > 24) prog_w = 24;
-            if (prog_w < 4) prog_w = 4;
-            int prog_filled = pct * prog_w / 100;
-
-            if (w >= 45) {
-                line += rst + VT_FG_WHITE + L"Scanning [";
-                line += VT_FG_GREEN;
-                for (int pi = 0; pi < prog_filled; pi++) line += L'\u2588';
+        int used = 0;
+        if (is_scanning && total_dirs > 0) {
+            int pct = (int)(scanned_count * 100LL / total_dirs);
+            wchar_t suffix[64];
+            swprintf(suffix, 64, L"] %d%% (%d/%d)", pct, scanned_count, total_dirs);
+            int prog_w = std::min(24, w - 14 - (int)wcslen(suffix));
+            if (prog_w >= 4) {
+                int filled = pct * prog_w / 100;
+                line += rst + VT_FG_WHITE + L"Scanning [" + VT_FG_GREEN;
+                repeat_w(line, L'\u2588', filled);
                 line += VT_FG_BARDIM;
-                for (int pi = prog_filled; pi < prog_w; pi++) line += L'\u2591';
-                line += rst + VT_FG_WHITE;
-                wchar_t pbuf[64];
-                swprintf(pbuf, 64, L"] %d%% (%d/%d)", pct, scanned_count, (int)entries_copy.size());
-                line += pbuf;
-
-                // \u8fdb\u5ea6\u540e\u9762\u63a5\u4e00\u6761\u968f\u65f6\u95f4\u8f6e\u6362\u7684\u5c0f\u8d34\u58eb\uff0c\u586b\u6ee1\u5230\u53f3\u8fb9\u6846
-                long long now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count();
-                long long el = now_ms - state.scan_start_ms.load();
-                if (el < 0) el = 0;
-                std::wstring tip = tui_u8_to_w(tip_for_elapsed(state.tip_start, el, 2500));
-                int used = cjk_w(L"Scanning [") + prog_w + cjk_w(pbuf);
-                int room = w - 4 - used - 3; // \u9884\u7559 " | " \u5206\u9694
-                if (room >= 8 && !tip.empty()) {
-                    line += rst + VT_FG_DIM + L"  " + tui_truncate_w(tip, room);
+                repeat_w(line, L'\u2591', prog_w - filled);
+                line += rst + VT_FG_WHITE + suffix;
+                used = 10 + prog_w + (int)wcslen(suffix);
+                int room = w - 6 - used;
+                if (room >= 8) {
+                    long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    long long elapsed = std::max(0LL, now - state.scan_start_ms);
+                    std::wstring tip = tui_u8_to_w(tip_for_elapsed(state.tip_start, elapsed, 2500));
+                    line += rst + VT_FG_DIM + L"  " + column(tip, room, false);
+                    used += room + 2;
                 }
             } else {
-                wchar_t pbuf[32];
-                swprintf(pbuf, 32, L"%d%%", pct);
-                line += rst + VT_FG_WHITE;
-                line += pbuf;
+                std::wstring short_pct = std::to_wstring(pct) + L"%";
+                line += rst + VT_FG_WHITE + short_pct;
+                used = (int)short_pct.size();
             }
         }
+        repeat_w(line, L' ', w - 4 - used);
         line += rst + VT_FG_BORDER + L" \u2502";
         cur_lines.push_back(line);
     }
@@ -972,17 +949,34 @@ static void tui_render_vt(TuiState& state, int w, int h,
         }
     }
 
+#ifdef _WIN32
     // Show cursor
     out += L"\x1b[?25h";
 
     DWORD written;
     WriteConsoleW(g_tui_buffer, out.data(), (DWORD)out.size(), &written, NULL);
 
+#else
+    if (!state.color) {
+        // Keep positioning and reverse-video selection in monochrome terminals.
+        for (size_t pos = 0; (pos = out.find(L"\x1b[", pos)) != std::wstring::npos;) {
+            if (out.compare(pos, VT_BG_SEL.size(), VT_BG_SEL) == 0)
+                out.replace(pos, VT_BG_SEL.size(), L"\x1b[7m");
+            else if (out.compare(pos, 7, L"\x1b[38;2;") == 0) {
+                out.erase(pos, out.find(L'm', pos) - pos + 1);
+                continue;
+            }
+            pos += 2;
+        }
+    }
+    std::cout << ws2s(out) << std::flush;
+#endif
     // Store current frame for next diff
     prev_lines = std::move(cur_lines);
 }
 
 
+#ifdef _WIN32
 // ---- Dispatch: picks VT or legacy renderer ----
 static void tui_render(TuiState& state) {
     int w, h;
@@ -1295,3 +1289,4 @@ void tui_run(const std::wstring& initial_path, int top_n) {
 
     tui_cleanup();
 }
+#endif

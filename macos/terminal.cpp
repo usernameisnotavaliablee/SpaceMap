@@ -1,0 +1,306 @@
+#include "tui.h"
+#include "scanner.h"
+#include "output.h"
+#include "tips.h"
+#include <dispatch/dispatch.h>
+#include <sys/ioctl.h>
+#include <poll.h>
+#include <signal.h>
+#include <termios.h>
+#include <unistd.h>
+#include <algorithm>
+#include <chrono>
+#include <cerrno>
+#include <memory>
+
+namespace {
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct Terminal {
+    termios saved;
+    struct sigaction previous_resize = {};
+    bool active = false;
+
+    bool enter() {
+        if (!isatty(STDOUT_FILENO) || tcgetattr(STDIN_FILENO, &saved) != 0) return false;
+        termios mode = saved;
+        mode.c_lflag &= ~(ICANON | ECHO);
+        mode.c_iflag &= ~IXON;
+        mode.c_cc[VMIN] = 1;
+        mode.c_cc[VTIME] = 0;
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &mode) != 0) return false;
+        // Interrupt poll on resize so the next frame uses the new dimensions.
+        struct sigaction resize = {};
+        resize.sa_handler = [](int) {};
+        sigemptyset(&resize.sa_mask);
+        sigaction(SIGWINCH, &resize, &previous_resize);
+        active = true;
+        std::cout << "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H" << std::flush;
+        return true;
+    }
+
+    ~Terminal() {
+        if (!active) return;
+        sigaction(SIGWINCH, &previous_resize, nullptr);
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+        std::cout << "\x1b[0m\x1b[?25h\x1b[?1049l" << std::flush;
+    }
+};
+
+enum Key { idle = -1, up = 256, down, other };
+
+int read_byte(int timeout) {
+    pollfd input = {STDIN_FILENO, POLLIN, 0};
+    int n = poll(&input, 1, timeout);
+    if (n == 0 || (n < 0 && errno == EINTR)) return idle;
+    unsigned char ch;
+    if (n < 0 || read(STDIN_FILENO, &ch, 1) != 1) return 'q';
+    return ch;
+}
+
+int read_key(int timeout) {
+    int ch = read_byte(timeout);
+    if (ch != 27) return ch;
+    int prefix = read_byte(35);
+    if (prefix == idle) return 27;
+    if (prefix != '[' && prefix != 'O') return other;
+    // CSI and application cursor sequences may arrive in separate reads.
+    do ch = read_byte(35); while (ch >= 0x20 && ch < 0x40);
+    return ch == 'A' ? up : ch == 'B' ? down : other;
+}
+
+std::wstring breadcrumb(const std::wstring& path) {
+    std::wstring text = L" /";
+    for (size_t start = 1; start < path.size();) {
+        size_t end = path.find(L'/', start);
+        text += L" > " + path.substr(start, end - start);
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    return text;
+}
+
+void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries) {
+    std::wstring file = get_cache_path();
+    if (!is_cache_valid(file, 86400)) return;
+    std::vector<DirEntry> cached;
+    std::vector<FileTypeStats> types;
+    std::vector<FileInfo> top;
+    ScanStats totals;
+    double elapsed;
+    std::wstring root;
+    if (!load_cache(file, cached, totals.size, totals.files, totals.dirs,
+                    totals.skipped, totals.errors, types, top, elapsed, root) || root != path) return;
+    std::unordered_map<std::wstring, const DirEntry*> sizes;
+    for (const auto& e : cached) sizes.emplace(e.name, &e);
+    for (auto& e : entries) {
+        auto it = sizes.find(e.name);
+        if (it != sizes.end()) e = *it->second;
+    }
+}
+
+// A scan publishes its immutable list once, then updates only atomic counters.
+// A cancelled scan never owns the terminal, selection or the next directory.
+struct Scan {
+    std::atomic<bool> cancel{false};
+    std::atomic<int> completed{-1};
+    long long direct_size = 0;
+    std::vector<DirEntry> entries;
+    std::vector<FileInfo> top;
+
+    void list(const std::wstring& path, int workers, bool initial) {
+        direct_size = get_dir_size(path, 0, &entries, &cancel).stats.size;
+        if (cancel || g_interrupted) return;
+        if (initial) restore_sizes(path, entries);
+        int cached = 0;
+        for (const auto& e : entries) if (e.dirs > 0) ++cached;
+        completed = cached;
+        int count = worker_count_for((int)entries.size() - cached, workers);
+        if (!count) return;
+        std::atomic<size_t> next(0);
+        auto* cursor = &next;
+        dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t) {
+            while (!cancel && !g_interrupted) {
+                size_t i = cursor->fetch_add(1);
+                if (i >= entries.size()) break;
+                DirEntry& e = entries[i];
+                if (e.dirs > 0) continue;
+                auto stats = get_dir_size(join_path(path, e.name.c_str()), 0, nullptr, &cancel).stats;
+                if (cancel || g_interrupted) break;
+                e.size = stats.size;
+                e.files = stats.files;
+                e.dirs = stats.dirs;
+                ++completed;
+            }
+        });
+    }
+
+    bool done() const {
+        int n = completed;
+        return n >= 0 && n == (int)entries.size();
+    }
+};
+
+struct Browser {
+    const CliOptions& opts;
+    dispatch_group_t work = dispatch_group_create();
+    std::shared_ptr<Scan> current, top;
+    std::unordered_map<std::wstring, std::shared_ptr<Scan>> cache;
+    std::wstring path, trail;
+    std::vector<DirEntry> visible;
+    TuiState frame;
+    int selected = 0, scroll = 0, top_selected = 0, top_scroll = 0;
+    int width = 0, height = 0;
+    bool by_size, show_all;
+
+    explicit Browser(const CliOptions& options)
+        : opts(options), by_size(opts.sort_mode != "name"), show_all(opts.show_all) {
+        frame.color = opts.ansi_available;
+        open_dir(opts.target_path);
+    }
+
+    ~Browser() {
+        if (current) current->cancel = true;
+        if (top) top->cancel = true;
+        // Only self-contained scans can outlive a slow/unresponsive volume.
+        dispatch_group_wait(work, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC));
+        dispatch_release(work);
+    }
+
+    void open_dir(std::wstring target) {
+        bool initial = !current;
+        if (current) {
+            if (current->done()) cache[path] = current;
+            else current->cancel = true;
+        }
+        path = std::move(target);
+        trail = breadcrumb(path);
+        selected = scroll = 0;
+        visible.clear();
+        frame.completed = -1;
+        frame.total_dirs = 0;
+        frame.total_size = 0;
+        frame.scan_start_ms = now_ms();
+        frame.tip_start = tips_random_start();
+        auto it = cache.find(path);
+        if (it != cache.end()) {
+            current = it->second;
+            return;
+        }
+        auto job = std::make_shared<Scan>();
+        current = job;
+        std::wstring root = path;
+        int workers = opts.workers;
+        dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            job->list(root, workers, initial);
+        });
+    }
+
+    void show_top() {
+        auto job = std::make_shared<Scan>();
+        top = job;
+        top_selected = top_scroll = 0;
+        int n = opts.top_n > 0 ? opts.top_n : 20;
+        std::wstring root = path;
+        dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            job->top = get_dir_size(root, n, nullptr, &job->cancel).top_files;
+            job->completed = 0;
+        });
+    }
+
+    void refresh(int completed) {
+        if (completed < 0) return;
+        frame.completed = completed;
+        frame.total_dirs = (int)current->entries.size();
+        frame.total_size = current->direct_size;
+        bool finished = completed == frame.total_dirs;
+        long long threshold = finished && !show_all ? fold_threshold(current->entries) : 0;
+        visible.clear();
+        for (const auto& entry : current->entries) {
+            long long bytes = entry.size;
+            frame.total_size += bytes;
+            if (bytes >= threshold) visible.push_back(entry);
+        }
+        if (finished || !by_size) {
+            std::sort(visible.begin(), visible.end(), [&](const DirEntry& a, const DirEntry& b) {
+                if (by_size && a.size != b.size) return a.size > b.size;
+                return a.name < b.name;
+            });
+        }
+        selected = std::max(0, std::min(selected, (int)visible.size() - 1));
+    }
+
+    void draw(bool loading) {
+        if (width < 26 || height < 10) {
+            std::cout << "\x1b[2J\x1b[H" << ws2s(fit_columns(L"Resize terminal  Q: Quit", width))
+                      << std::flush;
+            frame.redraw = true;
+            return;
+        }
+        static const std::vector<FileInfo> empty;
+        tui_render_vt(frame, width, height, top ? top_selected : selected, top ? top_scroll : scroll,
+                      trail, !!top, frame.completed < frame.total_dirs, loading, visible,
+                      top && !loading ? top->top : empty);
+    }
+
+    void key(int ch) {
+        if (ch == up || ch == down) {
+            int& index = top ? top_selected : selected;
+            int count = top ? (top->done() ? (int)top->top.size() : 0) : (int)visible.size();
+            index = std::max(0, std::min(count - 1, index + (ch == up ? -1 : 1)));
+        } else if (top) {
+            top->cancel = true;
+            top.reset();
+        } else if (ch == '\r' || ch == '\n') {
+            if (!visible.empty()) open_dir(join_path(path, visible[selected].name.c_str()));
+        } else if (ch == 127 || ch == 8) {
+            if (path != L"/") open_dir(path.substr(0, std::max<size_t>(1, path.rfind(L'/'))));
+        } else if (ch == 's' || ch == 'S' || ch == 'a' || ch == 'A') {
+            if (ch == 's' || ch == 'S') by_size = !by_size;
+            else show_all = !show_all;
+            selected = scroll = 0;
+            refresh(current->completed);
+        } else if (ch == 't' || ch == 'T') {
+            show_top();
+        }
+    }
+
+    int run() {
+        bool dirty = true, was_loading = false;
+        long long last_tip = -1;
+        while (!g_interrupted.load()) {
+            struct winsize size = {};
+            ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+            int w = size.ws_col ? size.ws_col : 80;
+            int h = size.ws_row ? size.ws_row : 25;
+            if (width != w || height != h) { width = w; height = h; dirty = true; }
+            int completed = current->completed;
+            if (completed != frame.completed) { refresh(completed); dirty = true; }
+            bool scanning = frame.completed < frame.total_dirs;
+            bool loading = top && !top->done();
+            long long tip = (now_ms() - frame.scan_start_ms) / 2500;
+            if (dirty || was_loading != loading || (scanning && last_tip != tip)) draw(loading);
+            was_loading = loading;
+            last_tip = tip;
+            int ch = read_key(scanning || loading ? 40 : 200);
+            if (ch == 'q' || ch == 'Q' || ch == 27) return 0;
+            if (ch == 3) return 130;
+            dirty = ch != idle;
+            if (dirty) key(ch);
+        }
+        return 130;
+    }
+};
+} // namespace
+
+int tui_run(const CliOptions& opts) {
+    Terminal terminal;
+    if (!terminal.enter()) {
+        std::cerr << "error: interactive mode requires a terminal\n";
+        return 1;
+    }
+    return Browser(opts).run();
+}
