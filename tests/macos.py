@@ -304,6 +304,16 @@ def check_browser(app, tmp):
     terminal([app, "-i", "-s", "name"], root, env, [
         (b"", "Scanning ["), (b"\x1b[B", "C "), (finish_scan, "R: Refresh"),
         (b"\r", "C.txt"), (b"q", "\x1b[?1049l")])
+    targets = tmp / "preview"
+    targets.mkdir()
+    a, b = targets / "first.txt", targets / "换 一个.txt"
+    a.write_bytes(b"123")
+    b.write_bytes(b"12")
+    for key, flag in [(b" ", "-p"), (b"o", "-R")]:
+        screen = terminal([app, "-i"], targets, env, [
+            (b"", "Space: Preview"), (key, f"REQUEST {flag} {a}"),
+            (key + b"\x1b[B" + key, f"REQUEST {flag} {b}"), (b"q", "\x1b[?1049l")])
+        assert screen.count(b"REQUEST") == 2
 
 
 if __name__ == "__main__":

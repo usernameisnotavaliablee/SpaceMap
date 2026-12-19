@@ -152,10 +152,13 @@ bool copy_path(const std::wstring& path) {
 // Pass one absolute path as a single argument. Neither helper owns the TTY.
 struct SystemAction {
     pid_t pid = 0;
+    std::string active_path;
+    std::vector<pid_t> retiring;
 
-    bool start(const char* tool, const char* flag, const std::wstring& target) {
-        if (pid) return true; // Ignore key repeat while the window is open.
+    bool start(const char* tool, const char* flag, const std::wstring& target, bool replace = false) {
+        reap(); // The previous process may have exited while poll waited for a key.
         std::string path = ws2s(target);
+        if (pid && path == active_path) return true;
         char* args[] = {const_cast<char*>(tool), const_cast<char*>(flag), &path[0], nullptr};
         posix_spawn_file_actions_t io;
         if (posix_spawn_file_actions_init(&io)) return false;
@@ -165,11 +168,22 @@ struct SystemAction {
                   !posix_spawn_file_actions_adddup2(&io, 0, 2) &&
                   !posix_spawn(&child, tool, &io, nullptr, args, environ);
         posix_spawn_file_actions_destroy(&io);
-        if (ok) pid = child;
-        return ok;
+        if (!ok) return false;
+        if (pid) {
+            // Close our old preview, but let Finder finish an in-flight reveal.
+            if (replace) kill(pid, SIGTERM);
+            retiring.push_back(pid);
+        }
+        pid = child;
+        active_path = std::move(path);
+        return true;
     }
 
-    bool failed() {
+    bool reap() {
+        retiring.erase(std::remove_if(retiring.begin(), retiring.end(), [](pid_t old) {
+            pid_t result = waitpid(old, nullptr, WNOHANG);
+            return result == old || (result < 0 && errno == ECHILD);
+        }), retiring.end());
         if (!pid) return false;
         int status = 0;
         pid_t result = waitpid(pid, &status, WNOHANG);
@@ -486,7 +500,7 @@ struct Browser {
             notify(copy_path(target) ? L"Copied  " + display_text(target) : L"Copy failed");
         } else if (ch == ' ') {
             if (!top && !visible[selected].is_file) return notify(L"Select a file");
-            if (!preview.start("/usr/bin/qlmanage", "-p", target)) notify(L"Preview failed");
+            if (!preview.start("/usr/bin/qlmanage", "-p", target, true)) notify(L"Preview failed");
         } else if (!finder.start("/usr/bin/open", "-R", target)) notify(L"Finder failed");
     }
 
@@ -550,8 +564,8 @@ struct Browser {
             if (width != w || height != h) { width = w; height = h; dirty = true; }
             int completed = current->completed;
             if (completed != frame.completed) { refresh(completed); dirty = true; }
-            if (preview.failed()) { notify(L"Preview failed"); dirty = true; }
-            if (finder.failed()) { notify(L"Finder failed"); dirty = true; }
+            if (preview.reap()) { notify(L"Preview failed"); dirty = true; }
+            if (finder.reap()) { notify(L"Finder failed"); dirty = true; }
             if (!frame.notice.empty() && now_ms() >= notice_until) {
                 frame.notice.clear();
                 dirty = true;
