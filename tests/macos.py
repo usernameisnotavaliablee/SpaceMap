@@ -276,7 +276,39 @@ def check(app, tmp):
         (b"", "Press [i]"), (b"i", "Distribution"), (b"\x1b", "\x1b[?1049l")])
 
 
+def check_browser(app, tmp):
+    env = dict(os.environ, TMPDIR=str(tmp), TERM="xterm-256color")
+    root = tmp / "ordering"
+    for name in ("B", "C"):
+        (root / name).mkdir(parents=True)
+        (root / name / (name + ".txt")).write_bytes(b"x")
+    (root / "Audio.mov").write_bytes(b"x" * 200)
+    gate = tmp / "hold-scan"
+    gate.touch()
+
+    def finish_scan():
+        gate.unlink()
+        return b""
+
+    # Selection is on C while the scan is paused. Inserting Audio.mov at the
+    # front must move the selection to row three before Enter is handled.
+    terminal([app, "-i", "-s", "name"], root, env, [
+        (b"", "Scanning ["), (b"\x1b[B", "C "), (finish_scan, "Audio.mov"),
+        (b"", "C/"), (b"\r", "C.txt"), (b"q", "\x1b[?1049l")])
+    # A deliberately selected small folder also survives the final fold.
+    (root / "D").mkdir()
+    for name in ("B", "D"):
+        with (root / name / "big").open("wb") as f:
+            f.truncate(6 * 1024 * 1024)
+    gate.touch()
+    terminal([app, "-i", "-s", "name"], root, env, [
+        (b"", "Scanning ["), (b"\x1b[B", "C "), (finish_scan, "R: Refresh"),
+        (b"\r", "C.txt"), (b"q", "\x1b[?1049l")])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=".") as directory:
         check(Path(sys.argv[1]).resolve(), Path(directory).resolve())
+        if len(sys.argv) > 2:
+            check_browser(Path(sys.argv[2]).resolve(), Path(directory).resolve())
     print("macOS CLI, cache, TUI and launch checks passed")

@@ -266,6 +266,7 @@ struct Browser {
     int detail_index = 0, detail_scroll = 0;
     std::unordered_map<std::wstring, std::shared_ptr<Scan>> cache;
     std::wstring path, trail, reselect;
+    bool reselect_file = false;
     SystemAction preview, finder;
     std::vector<DirEntry> visible;
     TuiState frame;
@@ -299,9 +300,16 @@ struct Browser {
         dispatch_release(work);
     }
 
+    void remember_selection() {
+        if (visible.empty()) return;
+        reselect = visible[selected].name;
+        reselect_file = visible[selected].is_file;
+    }
+
     void open_dir(std::wstring target, bool fresh = false) {
         bool initial = !current;
-        reselect = fresh && !visible.empty() ? visible[selected].name : L"";
+        if (!fresh) reselect.clear();
+        else if (reselect.empty()) remember_selection();
         if (current) {
             if (!fresh && current->done()) cache[path] = current;
             else current->cancel = true;
@@ -412,8 +420,11 @@ struct Browser {
                               frame.file_count ? 1 : fold_threshold(current->entries);
         visible.clear();
         visible.reserve(current->entries.size() + frame.file_count);
+        auto remembered = [&](const DirEntry& entry) {
+            return !reselect.empty() && entry.is_file == reselect_file && entry.name == reselect;
+        };
         for (const auto& entry : current->entries) {
-            if (entry.size >= threshold || entry.partial) visible.push_back(entry);
+            if (entry.size >= threshold || entry.partial || remembered(entry)) visible.push_back(entry);
         }
         if (mixed) visible.insert(visible.end(), current->direct_files.begin(), current->direct_files.end());
         if (finished || !by_size) {
@@ -423,10 +434,10 @@ struct Browser {
             });
         }
         selected = std::max(0, std::min(selected, (int)visible.size() - 1));
-        if (finished && !reselect.empty()) {
-            for (size_t i = 0; i < visible.size(); ++i)
-                if (visible[i].name == reselect) { selected = (int)i; break; }
-            reselect.clear();
+        if (!reselect.empty()) {
+            auto it = std::find_if(visible.begin(), visible.end(), remembered);
+            if (it != visible.end()) selected = (int)(it - visible.begin());
+            if (finished) reselect.clear();
         }
     }
 
@@ -504,10 +515,10 @@ struct Browser {
             if (top) { top->cancel = true; top.reset(); }
             open_dir(path, true);
         } else if (ch == up || ch == down) {
-            reselect.clear();
             int& index = top ? top_selected : selected;
             int count = top ? (top->done() ? (int)top->top.size() : 0) : (int)visible.size();
             index = std::max(0, std::min(count - 1, index + (ch == up ? -1 : 1)));
+            if (!top && frame.completed < frame.total_dirs) remember_selection();
         } else if (top) {
             top->cancel = true;
             top.reset();
