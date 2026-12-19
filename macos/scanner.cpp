@@ -100,15 +100,15 @@ int open_directory(const std::string& path) {
 bool smaller_first(const FileInfo& a, const FileInfo& b) { return a.size > b.size; }
 
 struct Scan {
-    ScanResult result;
+    ScanResult& result;
     int top_n;
     std::vector<DirEntry>* children;
     const std::atomic<bool>* cancel;
     std::vector<std::string> stack;
     std::string base;
 
-    Scan(int n, std::vector<DirEntry>* dirs, const std::atomic<bool>* stop)
-        : top_n(n), children(dirs), cancel(stop) {}
+    Scan(ScanResult& out, int n, std::vector<DirEntry>* dirs, const std::atomic<bool>* stop)
+        : result(out), top_n(n), children(dirs), cancel(stop) {}
 
     bool stopped() const {
         return g_interrupted.load(std::memory_order_relaxed) ||
@@ -243,11 +243,8 @@ struct Scan {
         }
     }
 };
-} // namespace
 
-ScanResult get_dir_size(const std::wstring& root, int top_n,
-                        std::vector<DirEntry>* children, const std::atomic<bool>* cancel) {
-    Scan scan(top_n, children, cancel);
+void walk(Scan& scan, const std::wstring& root) {
     scan.stack.push_back(ws2s(root));
     while (!scan.stack.empty() && !scan.stopped()) {
         scan.base = std::move(scan.stack.back());
@@ -262,6 +259,19 @@ ScanResult get_dir_size(const std::wstring& root, int top_n,
         scan.read_directory(fd);
         close(fd);
     }
-    std::sort_heap(scan.result.top_files.begin(), scan.result.top_files.end(), smaller_first);
-    return std::move(scan.result);
+}
+} // namespace
+
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
+    Scan scan(result, top_n, nullptr, nullptr);
+    walk(scan, root);
+}
+
+ScanResult get_dir_size(const std::wstring& root, int top_n,
+                        std::vector<DirEntry>* children, const std::atomic<bool>* cancel) {
+    ScanResult result;
+    Scan scan(result, top_n, children, cancel);
+    walk(scan, root);
+    std::sort_heap(result.top_files.begin(), result.top_files.end(), smaller_first);
+    return result;
 }

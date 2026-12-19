@@ -23,6 +23,7 @@ int display_width(const std::wstring& text);
 std::wstring display_text(std::wstring text);
 std::wstring fit_columns(const std::wstring& text, int columns, bool keep_end = false);
 int worker_count_for(int total_count, int requested_workers);
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n);
 
 #ifdef _WIN32
 std::wstring search_pattern(const std::wstring& dir);

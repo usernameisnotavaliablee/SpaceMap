@@ -134,7 +134,7 @@ HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd) {
 
 int worker_count_for(int total_count, int requested_workers) {
     if (requested_workers > 0) {
-        return (std::min)((std::max)(1, requested_workers), total_count);
+        return (std::min)(requested_workers, total_count);
     }
     unsigned int hw = std::thread::hardware_concurrency();
     // I/O-bound: enough threads to saturate SSD IOPS without thrashing
@@ -183,11 +183,9 @@ static std::string get_extension(const wchar_t* name) {
     return std::string(buf);
 }
 
-ScanResult get_dir_size(const std::wstring& root, int top_n) {
-    ScanResult result;
-    // Use unordered_map for O(1) average insert
-    std::unordered_map<std::string, long long> ext_sizes;
-    std::unordered_map<std::string, unsigned long long> ext_counts;
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
+    auto& ext_sizes = result.ext_sizes;
+    auto& ext_counts = result.ext_counts;
 
     std::vector<std::wstring> stack;
     stack.reserve(256);
@@ -266,10 +264,11 @@ ScanResult get_dir_size(const std::wstring& root, int top_n) {
         if (err != ERROR_NO_MORE_FILES) result.stats.errors++;
         FindClose(h);
     }
+}
 
-    result.ext_sizes = std::move(ext_sizes);
-    result.ext_counts = std::move(ext_counts);
-
+ScanResult get_dir_size(const std::wstring& root, int top_n) {
+    ScanResult result;
+    accumulate_dir_size(result, root, top_n);
     return result;
 }
 #endif

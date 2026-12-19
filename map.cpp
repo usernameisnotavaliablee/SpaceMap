@@ -748,16 +748,15 @@ int main(int argc, char* argv[]) {
         std::cout << "\r" << std::string(12, ' ') << "\r";
     }
 
-    // Results storage
-    std::vector<ScanResult> results(total_count + 1);
+    // Share each worker's extension counts and bounded top-N across its subtrees.
+    int workers = worker_count_for(total_count, opts.workers);
+    std::vector<ScanResult> results(workers + 1);
     results.back() = std::move(root_files);
 
     if (total_count > 0) {
         // Setup progress
         ProgressState prog;
         prog.total = total_count;
-
-        int workers = worker_count_for(total_count, opts.workers);
 
         if (!quiet_stdout) {
             std::cout << "\r" << std::string(12, ' ') << "\r";
@@ -776,28 +775,36 @@ int main(int argc, char* argv[]) {
         std::vector<std::thread> threads;
         threads.reserve(workers);
 
-        for (int t = 0; t < workers; t++) {
-            threads.emplace_back([&]() {
-                while (!g_interrupted.load()) {
-                    int i = next_index.fetch_add(1);
-                    if (i >= total_count) break;
-
-                    ScanResult result;
-                    try {
-                        result = get_dir_size(join_path(target_scan, folders[i].name.c_str()), opts.top_n);
-                    } catch (...) {
-                        result.stats.errors++;
-                    }
-                    long long sz = result.stats.size;
-                    results[i] = std::move(result);
-
-                    prog.bytes_so_far.fetch_add(sz);
-                    if (prog.done_count.fetch_add(1) + 1 == total_count) {
-                        std::lock_guard<std::mutex> lock(prog.mtx);
-                        finished.notify_one();
-                    }
+        auto scan_worker = [&](int t) {
+            auto& result = results[t];
+            while (!g_interrupted.load()) {
+                int i = next_index.fetch_add(1);
+                if (i >= total_count) break;
+                auto& entry = folders[i];
+                ScanStats before = result.stats;
+                try {
+                    accumulate_dir_size(result, join_path(target_scan, entry.name.c_str()), opts.top_n);
+                } catch (...) {
+                    ++result.stats.errors;
                 }
-            });
+                entry.size = result.stats.size - before.size;
+                entry.files = result.stats.files - before.files;
+                entry.dirs = result.stats.dirs - before.dirs;
+                prog.bytes_so_far.fetch_add(entry.size);
+                if (prog.done_count.fetch_add(1) + 1 == total_count) {
+                    std::lock_guard<std::mutex> lock(prog.mtx);
+                    finished.notify_one();
+                }
+            }
+        };
+        for (int t = 0; t < workers && next_index.load() < total_count; ++t) {
+            try {
+                threads.emplace_back(scan_worker, t);
+            } catch (const std::system_error&) {
+                // A smaller pool can finish all remaining work.
+                if (threads.empty()) scan_worker(0);
+                break;
+            }
         }
 
         // Wake immediately on the last result. Short scans never wait for a frame.
@@ -825,12 +832,6 @@ int main(int argc, char* argv[]) {
 
     auto t_end = std::chrono::steady_clock::now();
     elapsed = std::chrono::duration<double>(t_end - t_start).count();
-
-    for (int i = 0; i < total_count; ++i) {
-        folders[i].size = results[i].stats.size;
-        folders[i].files = results[i].stats.files;
-        folders[i].dirs = results[i].stats.dirs;
-    }
 
     for (auto& result : results) {
         total_size += result.stats.size;
