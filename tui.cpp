@@ -873,10 +873,18 @@ void tui_render_vt(TuiState& state, int w, int h,
                              : L"Q|ENTER|BKSP|S|T";
         }
 #ifdef __APPLE__
-        if (!show_top_files && !is_scanning && !is_top_loading) {
-            hint = w >= 85 ? L"Q: Quit  |  ENTER: Open  |  BKSP: Back  |  S: Sort  |  A: All  |  T: Top Files"
-                 : w >= 64 ? L"Q: Quit | ENTER: Open | BKSP: Back | S: Sort | A: All | T: Top"
-                           : L"Q|ENTER|BKSP|S|A|T";
+        if (show_top_files) {
+            hint = w >= 61 ? L"UP/DOWN: Nav | Ctrl+C: Copy | Any key: Back | Q: Quit"
+                           : L"UP/DOWN | ^C Copy | Q Quit";
+        } else if (!is_scanning && !is_top_loading) {
+            hint = w >= 98 ? L"Q: Quit  |  ENTER: Open  |  BKSP: Back  |  S: Sort  |  A: All  |  T: Top Files  |  Ctrl+C: Copy"
+                 : w >= 80 ? L"Q: Quit | ENTER: Open | BKSP: Back | S: Sort | A: All | T: Top | ^C: Copy"
+                           : L"Q|ENTER|BKSP|S|A|T|^C Copy";
+        }
+        if (!state.notice.empty()) {
+            hint = state.notice;
+            if (hint.compare(0, 8, L"Copied  ") == 0)
+                hint = L"Copied  " + fit_columns(hint.substr(8), w - 12, true);
         }
 #endif
         line += column(hint, w - 4, false);

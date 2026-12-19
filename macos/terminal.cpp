@@ -5,6 +5,7 @@
 #include <dispatch/dispatch.h>
 #include <sys/ioctl.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <termios.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <memory>
 
 namespace {
@@ -32,6 +34,8 @@ struct Terminal {
         termios mode = saved;
         mode.c_lflag &= ~(ICANON | ECHO);
         mode.c_iflag &= ~IXON;
+        // Deliver Ctrl+C as input only in the browser. SIGINT still interrupts.
+        if (alternate) mode.c_cc[VINTR] = _POSIX_VDISABLE;
         mode.c_cc[VMIN] = 1;
         mode.c_cc[VTIME] = 0;
         if (tcsetattr(STDIN_FILENO, TCSANOW, &mode) != 0) return false;
@@ -43,7 +47,7 @@ struct Terminal {
         resize.sa_handler = [](int) {};
         sigemptyset(&resize.sa_mask);
         sigaction(SIGWINCH, &resize, &previous_resize);
-        std::cout << "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H" << std::flush;
+        std::cout << "\x1b[?1049h\x1b[>1u\x1b[?25l\x1b[2J\x1b[H" << std::flush;
         return true;
     }
 
@@ -52,7 +56,7 @@ struct Terminal {
         tcsetattr(STDIN_FILENO, TCSANOW, &saved);
         if (!fullscreen) return;
         sigaction(SIGWINCH, &previous_resize, nullptr);
-        std::cout << "\x1b[0m\x1b[?25h\x1b[?1049l" << std::flush;
+        std::cout << "\x1b[0m\x1b[?25h\x1b[<u\x1b[?1049l" << std::flush;
     }
 };
 
@@ -116,8 +120,28 @@ int read_key(int timeout) {
     if (prefix == ']') return background_reply();
     if (prefix != '[' && prefix != 'O') return other;
     // CSI and application cursor sequences may arrive in separate reads.
-    do ch = read_byte(35); while (ch >= 0x20 && ch < 0x40);
+    std::string params;
+    while ((ch = read_byte(35)) >= 0x20 && ch < 0x40) {
+        if (params.size() < 32) params += (char)ch;
+    }
+    // CSI-u encodes Ctrl, Super (Command) and Meta as modifiers 5, 9 and 33.
+    if (ch == 'u') {
+        if (params == "99;5" || params == "99;9" || params == "99;33") return 3;
+        if (params == "27") return 27;
+        if (params == "13") return '\r';
+        if (params == "127") return 127;
+    }
     return ch == 'A' ? up : ch == 'B' ? down : other;
+}
+
+bool copy_path(const std::wstring& path) {
+    // Send literal bytes via stdin. No quoting, shell expansion or trailing newline.
+    std::string bytes = ws2s(path);
+    FILE* pipe = popen("LC_ALL=en_US.UTF-8 /usr/bin/pbcopy", "w");
+    if (!pipe) return false;
+    fcntl(fileno(pipe), F_SETNOSIGPIPE, 1);
+    bool ok = fwrite(bytes.data(), 1, bytes.size(), pipe) == bytes.size() && fflush(pipe) == 0;
+    return pclose(pipe) == 0 && ok;
 }
 
 std::wstring breadcrumb(const std::wstring& path) {
@@ -203,6 +227,7 @@ struct Browser {
     int selected = 0, scroll = 0, top_selected = 0, top_scroll = 0;
     int width = 0, height = 0;
     bool by_size, show_all;
+    long long notice_until = 0;
 
     explicit Browser(const CliOptions& options)
         : opts(options), by_size(opts.sort_mode != "name"), show_all(opts.show_all) {
@@ -303,8 +328,24 @@ struct Browser {
                       top && !loading ? top->top : empty);
     }
 
+    void copy_selection() {
+        std::wstring target;
+        if (top) {
+            if (top->done() && !top->top.empty()) target = top->top[top_selected].path;
+        } else if (!visible.empty()) {
+            target = join_path(path, visible[selected].name.c_str());
+        }
+        if (target.empty()) frame.notice = L"No selection";
+        else if (copy_path(target)) frame.notice = L"Copied  " + display_text(target);
+        else frame.notice = L"Copy failed";
+        notice_until = now_ms() + 1500;
+    }
+
     void key(int ch) {
-        if (ch == up || ch == down) {
+        frame.notice.clear();
+        if (ch == 3) {
+            copy_selection();
+        } else if (ch == up || ch == down) {
             int& index = top ? top_selected : selected;
             int count = top ? (top->done() ? (int)top->top.size() : 0) : (int)visible.size();
             index = std::max(0, std::min(count - 1, index + (ch == up ? -1 : 1)));
@@ -336,6 +377,10 @@ struct Browser {
             if (width != w || height != h) { width = w; height = h; dirty = true; }
             int completed = current->completed;
             if (completed != frame.completed) { refresh(completed); dirty = true; }
+            if (!frame.notice.empty() && now_ms() >= notice_until) {
+                frame.notice.clear();
+                dirty = true;
+            }
             bool scanning = frame.completed < frame.total_dirs;
             bool loading = top && !top->done();
             long long tip = (now_ms() - frame.scan_start_ms) / 2500;
@@ -344,7 +389,6 @@ struct Browser {
             last_tip = tip;
             int ch = read_key(scanning || loading ? 40 : 200);
             if (ch == 'q' || ch == 'Q' || ch == 27) return 0;
-            if (ch == 3) return 130;
             dirty = ch != idle;
             if (ch == light_background || ch == dark_background) {
                 frame.background = ch == light_background ? Background::Light : Background::Dark;

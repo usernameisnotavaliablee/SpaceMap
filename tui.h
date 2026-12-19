@@ -67,6 +67,7 @@ struct TuiState {
     int total_dirs = 0;
     int completed = 0;
     bool redraw = true;
+    std::wstring notice;
 };
 
 void tui_render_vt(TuiState& state, int width, int height, int selected, int& scroll,

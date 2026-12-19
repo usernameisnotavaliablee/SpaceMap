@@ -107,6 +107,10 @@ def check(app, tmp):
         (b"t", "video.MOV"), (b"q", "\x1b[?1049l")])
     terminal([app, "-i", "--no-color"], root, env, [
         (b"", "Distribution"), (signal.SIGINT, "\x1b[?1049l")], 130)
+    # No selection: exercise copy shortcuts without changing the user's clipboard.
+    for copy_key in (b"\x03", b"\x1b[99;5u", b"\x1b[99;9u"):
+        terminal([app, "-i"], root / "空目录", env, [
+            (b"", "Ctrl+C: Copy"), (copy_key, "No selection"), (b"\x1b[27u", "\x1b[?1049l")])
     for directory, keys in [(root, []), (root, [(b"t", "video.MOV")]),
                             (root / "空目录", [(b"t", "No files found.")])]:
         screen = terminal([app, "-i"], directory, env, [
