@@ -162,8 +162,12 @@ struct Scan {
         struct stat st;
         if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) log(true, name);
         else if (S_ISREG(st.st_mode)) file(name, st.st_size);
-        else if (S_ISDIR(st.st_mode)) folder(name);
-        else log(false, name);
+        else if (S_ISDIR(st.st_mode)) {
+            struct stat parent;
+            if (fstat(fd, &parent) != 0) log(true, name);
+            else if (parent.st_dev != st.st_dev) log(false, name);
+            else folder(name);
+        } else log(false, name);
     }
 
     // Never mix readdir and getattrlistbulk on the same file description.
@@ -179,8 +183,8 @@ struct Scan {
                 if (errno) log(true);
                 return;
             }
-            if (entry->d_type == DT_DIR) folder(entry->d_name);
-            else stat_entry(fresh, entry->d_name);
+            if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))
+                stat_entry(fresh, entry->d_name);
         }
     }
 
