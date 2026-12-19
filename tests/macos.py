@@ -118,6 +118,25 @@ def check(app, tmp):
         plain = re.sub(rb"\x1b\[[\d;]*m", b"", screen)
         rows = dict(re.findall(rb"\x1b\[(\d+);1H\x1b\[K([^\x1b]*)", plain))
         assert b"Q: Quit" in rows[b"23"] and "└".encode() in rows[b"24"]
+    # File-heavy views compare bytes at this level, not file counts or Top N.
+    mixed = tmp / "mixed"
+    child = mixed / "A.app"
+    child.mkdir(parents=True)
+    (child / "inner.db").write_bytes(b"x" * 100)
+    (mixed / "B.iso").write_bytes(b"x" * 60)
+    long_name = "很长的文件名" * 8 + ".tar.gz"
+    (mixed / long_name).write_bytes(b"x" * 40)
+    (mixed / "link").symlink_to(child)
+    equal = terminal([app, "-i"], mixed, env, [(b"", "A: All"), (b"q", "\x1b[?1049l")])
+    assert b"B.iso" not in equal and b"200 B total" in equal
+    (mixed / "LICENSE").write_bytes(b"x")
+    terminal([app, "-i", "-t", "1"], mixed, env, [
+        (b"", "3 files"), (b"", "201 B total"), (b"", "A.app/"),
+        (b"", "B.iso"), (b"", ".tar.gz"), (b"", "LICENSE"),
+        (b"\r", "inner.db"), (b"\x7f", "A.app/"),
+        (b"\x1b[B\rs", "B.iso"), (b"q", "\x1b[?1049l")])
+    terminal([app, "-i"], child, env, [
+        (b"", "inner.db"), (b"\r\x7f", "A.app/"), (b"q", "\x1b[?1049l")])
     iterm = dict(env, TERM_PROGRAM="iTerm.app", COLORFGBG="15;0")
     iterm.pop("TMUX", None)
     # A terminal reply outranks a stale environment hint, even in the file view.

@@ -103,6 +103,7 @@ struct Scan {
     ScanResult& result;
     int top_n;
     std::vector<DirEntry>* children;
+    std::vector<DirEntry>* direct_files = nullptr;
     const std::atomic<bool>* cancel;
     std::vector<std::string> stack;
     std::string base;
@@ -139,7 +140,14 @@ struct Scan {
     void file(const char* name, off_t size) {
         ++result.stats.files;
         result.stats.size += size;
-        // Interactive scans only need sizes and, on demand, the largest files.
+        // Only the current TUI level needs individual file names.
+        if (direct_files) {
+            direct_files->emplace_back();
+            auto& entry = direct_files->back();
+            entry.name = utf8_to_wstring(name);
+            entry.is_file = true;
+            entry.size = size;
+        }
         if (!cancel) {
             const char* dot = strrchr(name, '.');
             std::string ext = dot && dot != name ? dot : "";
@@ -272,9 +280,11 @@ void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n
 }
 
 ScanResult get_dir_size(const std::wstring& root, int top_n,
-                        std::vector<DirEntry>* children, const std::atomic<bool>* cancel) {
+                        std::vector<DirEntry>* children, const std::atomic<bool>* cancel,
+                        std::vector<DirEntry>* direct_files) {
     ScanResult result;
     Scan scan(result, top_n, children, cancel);
+    scan.direct_files = children ? direct_files : nullptr;
     walk(scan, root);
     std::sort_heap(result.top_files.begin(), result.top_files.end(), smaller_first);
     return result;

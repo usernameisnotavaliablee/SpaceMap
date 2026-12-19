@@ -180,11 +180,11 @@ struct Scan {
     std::atomic<bool> cancel{false};
     std::atomic<int> completed{-1};
     long long direct_size = 0;
-    std::vector<DirEntry> entries;
+    std::vector<DirEntry> entries, direct_files;
     std::vector<FileInfo> top;
 
     void list(const std::wstring& path, int workers, bool initial) {
-        direct_size = get_dir_size(path, 0, &entries, &cancel).stats.size;
+        direct_size = get_dir_size(path, 0, &entries, &cancel, &direct_files).stats.size;
         if (cancel || g_interrupted) return;
         if (initial) restore_sizes(path, entries);
         int cached = 0;
@@ -264,6 +264,7 @@ struct Browser {
         visible.clear();
         frame.completed = -1;
         frame.total_dirs = 0;
+        frame.file_count = 0;
         frame.total_size = 0;
         frame.scan_start_ms = now_ms();
         frame.tip_start = tips_random_start();
@@ -299,13 +300,21 @@ struct Browser {
         frame.total_dirs = (int)current->entries.size();
         frame.total_size = current->direct_size;
         bool finished = completed == frame.total_dirs;
-        long long threshold = finished && !show_all ? fold_threshold(current->entries) : 0;
+        for (const auto& entry : current->entries) frame.total_size += entry.size;
+        // Compare bytes only after all subtrees are counted. Individual files
+        // are already in direct_size and must not be added to the total twice.
+        const long long subtree_size = frame.total_size - current->direct_size;
+        bool mixed = finished && (current->direct_size > subtree_size || current->entries.empty());
+        if (finished && !mixed) std::vector<DirEntry>().swap(current->direct_files);
+        frame.file_count = mixed ? current->direct_files.size() : 0;
+        long long threshold = !finished || show_all ? 0 :
+                              frame.file_count ? 1 : fold_threshold(current->entries);
         visible.clear();
+        visible.reserve(current->entries.size() + frame.file_count);
         for (const auto& entry : current->entries) {
-            long long bytes = entry.size;
-            frame.total_size += bytes;
-            if (bytes >= threshold) visible.push_back(entry);
+            if (entry.size >= threshold) visible.push_back(entry);
         }
+        if (mixed) visible.insert(visible.end(), current->direct_files.begin(), current->direct_files.end());
         if (finished || !by_size) {
             std::sort(visible.begin(), visible.end(), [&](const DirEntry& a, const DirEntry& b) {
                 if (by_size && a.size != b.size) return a.size > b.size;
@@ -353,7 +362,8 @@ struct Browser {
             top->cancel = true;
             top.reset();
         } else if (ch == '\r' || ch == '\n') {
-            if (!visible.empty()) open_dir(join_path(path, visible[selected].name.c_str()));
+            if (!visible.empty() && !visible[selected].is_file)
+                open_dir(join_path(path, visible[selected].name.c_str()));
         } else if (ch == 127 || ch == 8) {
             if (path != L"/") open_dir(path.substr(0, std::max<size_t>(1, path.rfind(L'/'))));
         } else if (ch == 's' || ch == 'S' || ch == 'a' || ch == 'A') {

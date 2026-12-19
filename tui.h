@@ -65,6 +65,7 @@ struct TuiState {
     long long scan_start_ms = 0;
     long long total_size = 0;
     int total_dirs = 0;
+    size_t file_count = 0;
     int completed = 0;
     bool redraw = true;
     std::wstring notice;

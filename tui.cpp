@@ -630,7 +630,7 @@ void tui_render_vt(TuiState& state, int w, int h,
     {
         std::wstring line;
         line += colors.border + L"\u2502 " + colors.stat;
-        std::wstring count = std::to_wstring(total_dirs) + L" dirs";
+        std::wstring count = std::to_wstring(total_dirs) + (total_dirs == 1 ? L" dir" : L" dirs");
         line += count;
         int used = (int)count.size();
         auto stat = [&](const std::wstring& item) {
@@ -638,6 +638,10 @@ void tui_render_vt(TuiState& state, int w, int h,
             line += colors.sep + L"  \u2502 " + colors.stat + item;
             used += 4 + (int)item.size();
         };
+#ifdef __APPLE__
+        if (state.file_count && !show_top_files)
+            stat(std::to_wstring(state.file_count) + (state.file_count == 1 ? L" file" : L" files"));
+#endif
         stat(total_str + L" total");
         if (is_scanning && total_dirs > 0) {
             int pct = (int)(scanned_count * 100LL / total_dirs);
@@ -797,9 +801,13 @@ void tui_render_vt(TuiState& state, int w, int h,
         if (is_sel) line += VT_BG_SEL;
         line += colors.border + L"\u2502 " + rst;
 
-        // Name
-        line += (is_sel ? colors.emphasis : colors.text) +
-                column(display_text(e.name), name_w, false);
+        // In mixed listings preserve the distinguishing suffix when clipping.
+        std::wstring name = display_text(e.name);
+#ifdef __APPLE__
+        if (state.file_count && !e.is_file)
+            name = fit_columns(name, name_w - 1) + L"/";
+#endif
+        line += (is_sel ? colors.emphasis : colors.text) + column(name, name_w, e.is_file);
         line += colors.border + L"\u2502" + rst;
 
         // Size

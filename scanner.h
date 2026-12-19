@@ -36,7 +36,8 @@ std::wstring utf8_to_wstring(const std::string& s);
 // Supplying children lists just this level. Otherwise scan the whole subtree.
 ScanResult get_dir_size(const std::wstring& root, int top_n,
                         std::vector<DirEntry>* children = nullptr,
-                        const std::atomic<bool>* cancel = nullptr);
+                        const std::atomic<bool>* cancel = nullptr,
+                        std::vector<DirEntry>* direct_files = nullptr);
 #endif
 
 // Progress tracking (shared state)
