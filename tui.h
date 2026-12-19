@@ -73,6 +73,7 @@ void tui_render_vt(TuiState& state, int width, int height, int selected, int& sc
                    bool loading, const std::vector<DirEntry>& entries,
                    const std::vector<FileInfo>& top_files);
 int tui_run(const CliOptions& opts);
+int offer_interactive(const CliOptions& opts);
 #endif
 
 #endif

@@ -23,8 +23,9 @@ struct Terminal {
     termios saved;
     struct sigaction previous_resize = {};
     bool active = false;
+    bool fullscreen = false;
 
-    bool enter() {
+    bool enter(bool alternate = true) {
         if (!isatty(STDOUT_FILENO) || tcgetattr(STDIN_FILENO, &saved) != 0) return false;
         termios mode = saved;
         mode.c_lflag &= ~(ICANON | ECHO);
@@ -32,20 +33,23 @@ struct Terminal {
         mode.c_cc[VMIN] = 1;
         mode.c_cc[VTIME] = 0;
         if (tcsetattr(STDIN_FILENO, TCSANOW, &mode) != 0) return false;
+        active = true;
+        fullscreen = alternate;
+        if (!fullscreen) return true;
         // Interrupt poll on resize so the next frame uses the new dimensions.
         struct sigaction resize = {};
         resize.sa_handler = [](int) {};
         sigemptyset(&resize.sa_mask);
         sigaction(SIGWINCH, &resize, &previous_resize);
-        active = true;
         std::cout << "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H" << std::flush;
         return true;
     }
 
     ~Terminal() {
         if (!active) return;
-        sigaction(SIGWINCH, &previous_resize, nullptr);
         tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+        if (!fullscreen) return;
+        sigaction(SIGWINCH, &previous_resize, nullptr);
         std::cout << "\x1b[0m\x1b[?25h\x1b[?1049l" << std::flush;
     }
 };
@@ -303,4 +307,17 @@ int tui_run(const CliOptions& opts) {
         return 1;
     }
     return Browser(opts).run();
+}
+
+int offer_interactive(const CliOptions& opts) {
+    int key;
+    {
+        Terminal terminal;
+        if (!terminal.enter(false)) return 0;
+        std::cout << "\nPress [i] for interactive mode, any other key to exit..." << std::flush;
+        key = read_key(-1);
+        std::cout << '\n' << std::flush;
+    }
+    if (g_interrupted || key == 3) return 130;
+    return key == 'i' || key == 'I' ? tui_run(opts) : 0;
 }

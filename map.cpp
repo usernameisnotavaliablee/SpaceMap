@@ -549,6 +549,13 @@ int main(int argc, char* argv[]) {
         wide[i] = &args[i][0];
     }
     CliOptions opts = parse_args(argc, wide.data());
+    const size_t slash = args[0].rfind(L'/');
+    const bool from_finder = argc == 1 && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) &&
+        args[0].substr(slash + 1) == L"map.command";
+    if (from_finder && slash != std::wstring::npos) {
+        opts.target_path = absolute_path(args[0].substr(0, slash + 1).c_str());
+        if (enable_ansi_colors()) std::cout << "\x1b[2J\x1b[H";
+    }
 #endif
     bool quiet_stdout = !opts.output_file.empty();
 #ifdef __APPLE__
@@ -897,6 +904,8 @@ int main(int argc, char* argv[]) {
             }
         }
     }
+#else
+    if (from_finder) return offer_interactive(opts);
 #endif
     return 0;
 }

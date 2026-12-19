@@ -10,6 +10,11 @@ if(APPLE)
     target_sources(map PRIVATE macos/scanner.cpp macos/terminal.cpp)
     target_include_directories(map PRIVATE .)
     target_link_options(map PRIVATE -Wl,-dead_strip)
+    # Finder starts Terminal in $HOME. A second name for the same binary gives
+    # it an explicit launch mode without guessing how a shell invoked "map".
+    add_custom_command(TARGET map POST_BUILD
+        COMMAND /bin/ln -f "$<TARGET_FILE:map>" "$<TARGET_FILE_DIR:map>/map.command"
+        VERBATIM)
     install(TARGETS map RUNTIME DESTINATION bin)
 elseif(WIN32)
     target_sources(map PRIVATE mft.cpp)
