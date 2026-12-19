@@ -45,28 +45,33 @@ struct FileInfo {
 struct DirEntry {
     std::wstring name;
     bool is_file = false;
+    std::atomic<bool> partial{false};
     std::atomic<long long> size;
     std::atomic<unsigned long long> files;
     std::atomic<unsigned long long> dirs;
 
     DirEntry() : size(0), files(0), dirs(0) {}
-    DirEntry(const DirEntry& o) : name(o.name), is_file(o.is_file), size(o.size.load(std::memory_order_relaxed)),
+    DirEntry(const DirEntry& o) : name(o.name), is_file(o.is_file), partial(o.partial.load(std::memory_order_relaxed)),
+                                   size(o.size.load(std::memory_order_relaxed)),
                                    files(o.files.load(std::memory_order_relaxed)),
                                    dirs(o.dirs.load(std::memory_order_relaxed)) {}
     DirEntry& operator=(const DirEntry& o) {
         name = o.name;
         is_file = o.is_file;
+        partial.store(o.partial.load(std::memory_order_relaxed), std::memory_order_relaxed);
         size.store(o.size.load(std::memory_order_relaxed), std::memory_order_relaxed);
         files.store(o.files.load(std::memory_order_relaxed), std::memory_order_relaxed);
         dirs.store(o.dirs.load(std::memory_order_relaxed), std::memory_order_relaxed);
         return *this;
     }
-    DirEntry(DirEntry&& o) : name(std::move(o.name)), is_file(o.is_file), size(o.size.load(std::memory_order_relaxed)),
+    DirEntry(DirEntry&& o) : name(std::move(o.name)), is_file(o.is_file), partial(o.partial.load(std::memory_order_relaxed)),
+                              size(o.size.load(std::memory_order_relaxed)),
                               files(o.files.load(std::memory_order_relaxed)),
                               dirs(o.dirs.load(std::memory_order_relaxed)) {}
     DirEntry& operator=(DirEntry&& o) {
         name = std::move(o.name);
         is_file = o.is_file;
+        partial.store(o.partial.load(std::memory_order_relaxed), std::memory_order_relaxed);
         size.store(o.size.load(std::memory_order_relaxed), std::memory_order_relaxed);
         files.store(o.files.load(std::memory_order_relaxed), std::memory_order_relaxed);
         dirs.store(o.dirs.load(std::memory_order_relaxed), std::memory_order_relaxed);

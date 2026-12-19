@@ -62,6 +62,8 @@ struct Detail;
 struct TuiState {
     const Detail* detail = nullptr;
     bool has_history = false;
+    bool partial = false;
+    bool unreadable = false;
     bool color = true;
     Background background = Background::Unknown;
     int tip_start = 0;

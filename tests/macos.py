@@ -155,6 +155,31 @@ def check(app, tmp):
         (b"\x7f", "leaf"), (change_leaf, "146 B total"),
         (b"\r", "new.txt"), (b"\x7f\x7f", "256 B total"), (b"t", "new.txt"),
         (b"R", "R: Refresh"), (b"q", "\x1b[?1049l")])
+    # An inaccessible directory must not masquerade as a successful empty scan.
+    moved = tree / "moved"
+    def rename_and_refresh(src, dest):
+        src.rename(dest)
+        return b"r"
+    terminal([app, "-i", leaf.parent], tree, env, [
+        (b"", "146 B total"), (b"", "leaf"),
+        (lambda: rename_and_refresh(leaf.parent, moved), "Read failed"),
+        (b"t", "Read failed"), (b"t", "Distribution"),
+        (lambda: rename_and_refresh(moved, leaf.parent), "146 B total"), (b"q", "\x1b[?1049l")])
+    if os.geteuid() != 0:
+        denied = tree / "denied"
+        denied.mkdir()
+        (denied / "private").write_bytes(b"x" * 123)
+        denied.chmod(0)
+        try:
+            assert "errors 1" in run(tree)
+            def allow():
+                denied.chmod(0o700)
+                return b"r"
+            terminal([app, "-i"], tree, env, [
+                (b"", "Partial"), (b"", "denied"), (b"", "Read error"),
+                (allow, "379 B total"), (b"q", "\x1b[?1049l")])
+        finally:
+            denied.chmod(0o700)
     for directory, keys in [(root, []), (root, [(b"t", "video.MOV")]),
                             (root / "空目录", [(b"t", "No files found.")])]:
         screen = terminal([app, "-i"], directory, env, [

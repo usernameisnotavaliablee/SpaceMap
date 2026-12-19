@@ -626,6 +626,7 @@ void tui_render_vt(TuiState& state, int w, int h,
     int name_w = std::min(28, std::max(5, w - 30));
     int size_w = 10;
 #ifdef __APPLE__
+    if (state.partial && !total_size) total_str = L"?";
     bool history = state.detail && state.detail->history >= 0;
     bool delta_only = history && w < 33;
     if (history && !delta_only) name_w = std::min(28, w - 28);
@@ -655,6 +656,10 @@ void tui_render_vt(TuiState& state, int w, int h,
             count = is_top_loading ? L"Loading..." : state.detail->summary;
             if (!is_top_loading && state.detail->partial) count = L"Partial  " + count;
             count = fit_columns(count, w - 4);
+        } else if (state.unreadable) {
+            count = L"Read failed";
+        } else if (state.partial) {
+            count = L"Partial  " + count;
         }
 #endif
         line += count;
@@ -703,7 +708,11 @@ void tui_render_vt(TuiState& state, int w, int h,
             // Loading or empty state
             std::wstring line;
             line += colors.border + L"\u2502 " + colors.text_dim;
-            line += column(is_top_loading ? L"Loading..." : L"No files found.", w - 4, false);
+            std::wstring empty = L"No files found.";
+#ifdef __APPLE__
+            if (state.partial) empty = L"Read failed";
+#endif
+            line += column(is_top_loading ? L"Loading..." : empty, w - 4, false);
             line += rst + colors.border + L" \u2502";
             cur_lines.push_back(line);
             // Fill remaining rows
@@ -864,6 +873,7 @@ void tui_render_vt(TuiState& state, int w, int h,
             sz = L"0 B";
         }
 #ifdef __APPLE__
+        if (e.partial) sz = e_size ? sz + L"+" : L"Read error";
         std::wstring delta;
         if (history) {
             long long change = state.detail->changes[idx];

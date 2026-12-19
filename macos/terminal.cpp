@@ -200,7 +200,8 @@ void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries) {
     double elapsed;
     std::wstring root;
     if (!load_cache(file, cached, totals.size, totals.files, totals.dirs,
-                    totals.skipped, totals.errors, types, top, elapsed, root) || root != path) return;
+                    totals.skipped, totals.errors, types, top, elapsed, root) ||
+        root != path || totals.errors) return; // The cache lacks per-folder error flags.
     std::unordered_map<std::wstring, const DirEntry*> sizes;
     for (const auto& e : cached) sizes.emplace(e.name, &e);
     for (auto& e : entries) {
@@ -215,12 +216,15 @@ struct Scan {
     std::atomic<bool> cancel{false};
     std::atomic<int> completed{-1};
     long long direct_size = 0;
+    bool read_error = false;
     std::vector<DirEntry> entries, direct_files;
     std::vector<FileInfo> top;
     std::vector<Snapshot> history;
 
     void list(const std::wstring& path, int workers, bool initial) {
-        direct_size = get_dir_size(path, 0, &entries, &cancel, &direct_files).stats.size;
+        auto direct = get_dir_size(path, 0, &entries, &cancel, &direct_files).stats;
+        direct_size = direct.size;
+        read_error = direct.errors != 0;
         if (cancel || g_interrupted) return;
         if (initial) restore_sizes(path, entries);
         history = local_snapshots(path);
@@ -240,6 +244,7 @@ struct Scan {
                 auto stats = get_dir_size(join_path(path, e.name.c_str()), 0, nullptr, &cancel).stats;
                 if (cancel || g_interrupted) break;
                 e.size = stats.size;
+                e.partial = stats.errors != 0;
                 e.files = stats.files;
                 e.dirs = stats.dirs;
                 ++completed;
@@ -320,6 +325,7 @@ struct Browser {
         frame.total_dirs = 0;
         frame.file_count = 0;
         frame.has_history = false;
+        frame.partial = frame.unreadable = false;
         frame.total_size = 0;
         frame.scan_start_ms = now_ms();
         frame.tip_start = tips_random_start();
@@ -344,7 +350,9 @@ struct Browser {
         int n = opts.top_n > 0 ? opts.top_n : 20;
         std::wstring root = path;
         dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            job->top = get_dir_size(root, n, nullptr, &job->cancel).top_files;
+            auto result = get_dir_size(root, n, nullptr, &job->cancel);
+            job->read_error = result.stats.errors != 0;
+            job->top = std::move(result.top_files);
             job->completed = 0;
         });
     }
@@ -388,7 +396,12 @@ struct Browser {
         frame.total_size = current->direct_size;
         bool finished = completed == frame.total_dirs;
         frame.has_history = finished && !current->history.empty();
-        for (const auto& entry : current->entries) frame.total_size += entry.size;
+        frame.partial = current->read_error;
+        frame.unreadable = current->read_error && current->entries.empty() && current->direct_files.empty();
+        for (const auto& entry : current->entries) {
+            frame.total_size += entry.size;
+            if (entry.partial) frame.partial = true;
+        }
         // Compare bytes only after all subtrees are counted. Individual files
         // are already in direct_size and must not be added to the total twice.
         const long long subtree_size = frame.total_size - current->direct_size;
@@ -400,7 +413,7 @@ struct Browser {
         visible.clear();
         visible.reserve(current->entries.size() + frame.file_count);
         for (const auto& entry : current->entries) {
-            if (entry.size >= threshold) visible.push_back(entry);
+            if (entry.size >= threshold || entry.partial) visible.push_back(entry);
         }
         if (mixed) visible.insert(visible.end(), current->direct_files.begin(), current->direct_files.end());
         if (finished || !by_size) {
@@ -429,6 +442,7 @@ struct Browser {
             static const std::vector<DirEntry> blank;
             TuiState panel = frame;
             panel.detail = detail.get();
+            panel.partial = panel.unreadable = false;
             panel.total_size = loading ? 0 : detail->total;
             panel.file_count = 0;
             tui_render_vt(panel, width, height, detail_index, detail_scroll, breadcrumb(detail->path),
@@ -436,9 +450,12 @@ struct Browser {
             frame.redraw = false;
             return;
         }
+        bool dir_partial = frame.partial;
+        if (top && !loading && top->read_error) frame.partial = true;
         tui_render_vt(frame, width, height, top ? top_selected : selected, top ? top_scroll : scroll,
                       trail, !!top, frame.completed < frame.total_dirs, loading, visible,
                       top && !loading ? top->top : empty);
+        frame.partial = dir_partial;
     }
 
     void notify(std::wstring message) {
