@@ -206,11 +206,11 @@ def check(app, tmp):
     iterm = dict(env, TERM_PROGRAM="iTerm.app", COLORFGBG="15;0")
     iterm.pop("TMUX", None)
     # A terminal reply outranks a stale environment hint, even in the file view.
-    terminal([app, "-i"], root, iterm, [
+    themed = terminal([app, "-i"], root, iterm, [
         (b"", "\x1b]4;-2;?\x1b\\"), (b"", "\x1b[38;2;220;220;220m"),
         (b"t", "video.MOV"), (b"\x1b]4;-2;rgb:FAFA/FaFa/ffff\x1b\\", "\x1b[38;2;0;99;111m"),
         (b"", "video.MOV"), (b"t", "\x1b[38;2;30;38;47m"),
-        (b"", "\x1b[38;2;205;211;218m"), (b"q", "\x1b[?1049l")])
+        (b"", "R: Refresh"), (b"q", "\x1b[?1049l")])
     light = dict(env, TERM_PROGRAM="xterm", COLORFGBG="0;15")
     terminal([app, "-i"], root, light, [
         (b"", "\x1b]11;?\x1b\\"), (b"", "\x1b[38;2;30;38;47m"),
@@ -223,6 +223,12 @@ def check(app, tmp):
         (b"", "A: All"), (b"q", "\x1b[?1049l")])
     assert b"\x1b]" not in mono and b"38;2;" not in mono
     report = terminal([app], root, light, [(b"", "Done in")])
+    for output in (themed, mono, report, screen):
+        assert "░".encode() not in output
+    # At 100 columns the 7 MiB row fills 32 of 55 cells beside the 12 MiB row.
+    for output in (themed, mono):
+        text = re.sub(rb"\x1b\[[\d;]*m", b"", output).decode()
+        assert "│ " + "█" * 32 + " " * 24 + "│" in text
     assert b"\x1b]" not in report and b"\x1b[38;2;0;200;0m" in report
     assert "\x1b[38;2;0;80;0m大目录".encode() in report
     launcher = tmp / 'map.command'

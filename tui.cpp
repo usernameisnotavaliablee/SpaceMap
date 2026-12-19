@@ -532,7 +532,9 @@ struct Palette {
     const std::wstring cyan = tone(L"0;200;200", L"0;99;111");
     const std::wstring emphasis = tone(L"255;255;255", L"0;57;112");
     const std::wstring text = tone(L"220;220;220", L"30;38;47");
+#ifdef _WIN32
     const std::wstring bar_dim = tone(L"60;60;60", L"205;211;218");
+#endif
     const std::wstring green = tone(L"0;200;0", L"0;126;40");
     const std::wstring yellow = tone(L"200;200;0", L"127;79;0");
     const std::wstring yellow_hi = tone(L"255;200;0", L"99;55;0");
@@ -586,6 +588,15 @@ void tui_render_vt(TuiState& state, int w, int h,
 
     auto repeat_w = [](std::wstring& line, wchar_t ch, int n) {
         for (int i = 0; i < n; i++) line += ch;
+    };
+
+    auto bar_tail = [&](std::wstring& line, int cells) {
+#ifdef _WIN32
+        line += colors.bar_dim;
+        repeat_w(line, L'\u2591', cells);
+#else
+        line.append(cells, L' ');
+#endif
     };
 
     // ---- Compute stats ----
@@ -887,8 +898,7 @@ void tui_render_vt(TuiState& state, int w, int h,
 
             line += fg(r, g, b);
             for (int bi = 0; bi < filled; bi++) line += L'\u2588';
-            line += colors.bar_dim;
-            for (int bi = filled; bi < bar_w; bi++) line += L'\u2591';
+            bar_tail(line, bar_w - filled);
             line += rst;
         } else {
             repeat_w(line, L' ', bar_w);
@@ -970,8 +980,7 @@ void tui_render_vt(TuiState& state, int w, int h,
             int filled = pct * prog_w / 100;
             line += rst + colors.emphasis + L"Scanning [" + colors.green;
             repeat_w(line, L'\u2588', filled);
-            line += colors.bar_dim;
-            repeat_w(line, L'\u2591', prog_w - filled);
+            bar_tail(line, prog_w - filled);
             line += rst + colors.emphasis + suffix;
             used = 10 + prog_w + (int)wcslen(suffix);
             int room = w - 6 - used;

@@ -374,6 +374,12 @@ int console_width(int fallback) {
     return fallback;
 }
 
+#ifdef _WIN32
+static constexpr char empty_cell[] = "\xe2\x96\x91";
+#else
+static constexpr char empty_cell[] = " ";
+#endif
+
 void update_progress(ProgressState& prog, std::ostream& out, bool ansi,
                      int tip_start, long long elapsed_ms) {
     int done = prog.done_count.load();
@@ -385,10 +391,10 @@ void update_progress(ProgressState& prog, std::ostream& out, bool ansi,
     int filled = (int)((long long)done * bar_w / total);
 
     std::ostringstream line;
+    line << (ansi ? "\x1b[2K\r  \x1b[36m[" : "\r  [");
+    for (int i = 0; i < filled; i++) line << "\xe2\x96\x88";
+    for (int i = filled; i < bar_w; i++) line << empty_cell;
     if (ansi) {
-        line << "\x1b[2K\r  \x1b[36m[";
-        for (int i = 0; i < filled; i++) line << "\xe2\x96\x88";
-        for (int i = filled; i < bar_w; i++) line << "\xe2\x96\x91";
         line << "]\x1b[0m " << done << "/" << total
              << "  \x1b[1m" << fmt_size(bytes) << "\x1b[0m";
 
@@ -401,10 +407,6 @@ void update_progress(ProgressState& prog, std::ostream& out, bool ansi,
             line << "\n\x1b[2K  \x1b[2m" << shown << "\x1b[0m\x1b[1A\r";
         }
     } else {
-        line << "\r  [";
-        // 无 ANSI 时仍用 █/░ 块字符（控制台已设 UTF-8 代码页），不退化成 #/.
-        for (int i = 0; i < filled; i++) line << "\xe2\x96\x88";
-        for (int i = filled; i < bar_w; i++) line << "\xe2\x96\x91";
         line << "] " << done << "/" << total << "  " << fmt_size(bytes);
     }
     out << line.str() << std::flush;
@@ -425,7 +427,7 @@ void update_indeterminate(std::ostream& out, const std::string& label,
     line << "\x1b[2K\r  \x1b[1m" << label << "\x1b[0m \x1b[36m[";
     for (int i = 0; i < bar_w; i++) {
         if (i >= pos && i < pos + block) line << "\xe2\x96\x88"; // █
-        else line << "\xe2\x96\x91";                             // ░
+        else line << empty_cell;
     }
     line << "]\x1b[0m";
 
