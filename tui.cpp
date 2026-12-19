@@ -614,6 +614,11 @@ void tui_render_vt(TuiState& state, int w, int h,
     // Allow one column for each of the four borders and three inner gutters.
     int name_w = std::min(28, std::max(5, w - 30));
     int size_w = 10;
+#ifdef __APPLE__
+    bool history = state.detail && state.detail->history >= 0;
+    bool delta_only = history && w < 33;
+    if (history && !delta_only) name_w = std::min(28, w - 28);
+#endif
     int bar_w = std::max(1, w - name_w - size_w - 7);
 
     // Line 0: Top border with breadcrumb
@@ -649,6 +654,7 @@ void tui_render_vt(TuiState& state, int w, int h,
             used += 4 + (int)item.size();
         };
 #ifdef __APPLE__
+        if (state.has_history && !state.detail && !show_top_files) stat(L"← History");
         if (state.file_count && !show_top_files)
             stat(std::to_wstring(state.file_count) + (state.file_count == 1 ? L" file" : L" files"));
 #endif
@@ -772,9 +778,17 @@ void tui_render_vt(TuiState& state, int w, int h,
         line += colors.border + L"\u2502" + colors.label;
         int sz_pad = (size_w - 4) / 2;
         for (int i = 0; i < sz_pad; i++) line += L' ';
+#ifdef __APPLE__
+        line += delta_only ? L"Diff" : L"Size";
+#else
         line += L"Size";
+#endif
         for (int i = sz_pad + 4; i < size_w; i++) line += L' ';
-        line += colors.border + L"\u2502 " + colors.label + column(L"Distribution", bar_w, false);
+        const wchar_t* label = L"Distribution";
+#ifdef __APPLE__
+        if (history && !delta_only) label = L"Change";
+#endif
+        line += colors.border + L"\u2502 " + colors.label + column(label, bar_w, false);
         line += rst + colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
@@ -838,12 +852,27 @@ void tui_render_vt(TuiState& state, int w, int h,
         } else {
             sz = L"0 B";
         }
+#ifdef __APPLE__
+        std::wstring delta;
+        if (history) {
+            long long change = state.detail->changes[idx];
+            delta = (change > 0 ? L"+" : L"-") + utf8_to_wstring(fmt_size(std::abs(change)));
+            if (delta_only) sz = delta;
+        }
+        sz = fit_columns(sz, size_w);
+#endif
         line += (is_sel ? colors.emphasis : colors.dim);
         for (int p = (int)sz.size(); p < size_w; p++) line += L' ';
         line += sz;
         line += colors.border + L"\u2502 " + rst;
 
         // Gradient bar
+#ifdef __APPLE__
+        if (history && !delta_only) {
+            line += (state.detail->changes[idx] > 0 ? colors.yellow_hi : colors.green) +
+                    column(delta, bar_w, false);
+        } else
+#endif
         if (e_size > 0 && max_size > 0) {
             int filled = (int)((double)e_size / max_size * bar_w);
             if (filled > bar_w) filled = bar_w;
@@ -901,6 +930,8 @@ void tui_render_vt(TuiState& state, int w, int h,
 #ifdef __APPLE__
         if (state.detail) {
             hint = w >= 48 ? L"Q: Quit  B / ⌫: Back  ↑↓: Navigate" : L"Q Quit  B Back  ↑↓";
+            if (history) hint = w >= 57 ? L"Q: Quit  ⌫: Back  ←: Older  →: Newer  ↑↓: Navigate"
+                                        : L"Q Quit  ⌫ Back  ← →";
         } else if (show_top_files) {
             hint = w >= 60 ? L"Q: Quit  T: Back  Space: Preview  O: Finder  Ctrl+C: Copy"
                  : w >= 47 ? L"Q Quit  T Back  Space View  O Find  ^C Copy"

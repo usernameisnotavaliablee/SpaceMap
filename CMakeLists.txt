@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(map map.cpp scanner.cpp stats.cpp output.cpp tui.cpp tips.cpp)
 
 if(APPLE)
-    target_sources(map PRIVATE macos/scanner.cpp macos/terminal.cpp macos/bundle.cpp)
+    target_sources(map PRIVATE macos/scanner.cpp macos/terminal.cpp macos/bundle.cpp macos/history.cpp)
     target_include_directories(map PRIVATE .)
     target_link_options(map PRIVATE -Wl,-dead_strip)
     # Finder starts Terminal in $HOME. A second name for the same binary gives

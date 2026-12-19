@@ -65,7 +65,7 @@ struct Terminal {
     }
 };
 
-enum Key { idle = -1, up = 256, down, other, light_background, dark_background };
+enum Key { idle = -1, up = 256, down, left, right, other, light_background, dark_background };
 
 int read_byte(int timeout) {
     pollfd input = {STDIN_FILENO, POLLIN, 0};
@@ -136,7 +136,7 @@ int read_key(int timeout) {
         if (params == "13") return '\r';
         if (params == "127") return 127;
     }
-    return ch == 'A' ? up : ch == 'B' ? down : other;
+    return ch == 'A' ? up : ch == 'B' ? down : ch == 'C' ? right : ch == 'D' ? left : other;
 }
 
 bool copy_path(const std::wstring& path) {
@@ -217,11 +217,13 @@ struct Scan {
     long long direct_size = 0;
     std::vector<DirEntry> entries, direct_files;
     std::vector<FileInfo> top;
+    std::vector<Snapshot> history;
 
     void list(const std::wstring& path, int workers, bool initial) {
         direct_size = get_dir_size(path, 0, &entries, &cancel, &direct_files).stats.size;
         if (cancel || g_interrupted) return;
         if (initial) restore_sizes(path, entries);
+        history = local_snapshots(path);
         int cached = 0;
         for (const auto& e : entries) if (e.dirs > 0) ++cached;
         completed = cached;
@@ -317,6 +319,7 @@ struct Browser {
         frame.completed = -1;
         frame.total_dirs = 0;
         frame.file_count = 0;
+        frame.has_history = false;
         frame.total_size = 0;
         frame.scan_start_ms = now_ms();
         frame.tip_start = tips_random_start();
@@ -359,12 +362,32 @@ struct Browser {
         });
     }
 
+    void show_history(int index) {
+        if (!current->done() || index >= (int)current->history.size()) return;
+        auto previous = std::move(detail);
+        if (previous) previous->cancel = true;
+        if (index < 0) return;
+        auto job = std::make_shared<Detail>();
+        job->path = path;
+        job->history = index;
+        if (previous && previous->ready) job->live = previous->live;
+        detail = job;
+        detail_index = detail_scroll = 0;
+        auto snapshot = current->history[index];
+        int workers = opts.workers;
+        dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            compare_snapshot(*job, snapshot, workers);
+            job->ready = true;
+        });
+    }
+
     void refresh(int completed) {
         if (completed < 0) return;
         frame.completed = completed;
         frame.total_dirs = (int)current->entries.size();
         frame.total_size = current->direct_size;
         bool finished = completed == frame.total_dirs;
+        frame.has_history = finished && !current->history.empty();
         for (const auto& entry : current->entries) frame.total_size += entry.size;
         // Compare bytes only after all subtrees are counted. Individual files
         // are already in direct_size and must not be added to the total twice.
@@ -441,6 +464,12 @@ struct Browser {
 
     void key(int ch) {
         frame.notice.clear();
+        if (ch == left || ch == right) {
+            if (detail && detail->history >= 0)
+                show_history(detail->history + (ch == left ? 1 : -1));
+            else if (ch == left && !detail && !top && frame.has_history) show_history(0);
+            return;
+        }
         if (detail) {
             if (ch == 'b' || ch == 'B' || ch == 127 || ch == 8) {
                 detail->cancel = true;

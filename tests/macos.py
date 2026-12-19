@@ -116,6 +116,10 @@ def check(app, tmp):
     for key in (b"o", b"O", b" "):
         terminal([app, "-i"], root / "空目录", env, [
             (b"", "R: Refresh"), (key, "No selection"), (b"q", "\x1b[?1049l")])
+    # A new temporary folder has no counterpart in previously mounted snapshots.
+    no_history = terminal([app, "-i"], root, env, [
+        (b"", "R: Refresh"), (b"\x1b[D\x1bOC\r", "video.MOV"), (b"q", "\x1b[?1049l")])
+    assert b"History" not in no_history and b"Comparison unavailable" not in no_history
     # R bypasses report sizes, keeps the selection as it moves and invalidates
     # both parent and child results previously visited in this session.
     tree = tmp / "refresh"

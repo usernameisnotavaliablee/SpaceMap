@@ -61,6 +61,7 @@ void tui_run(const std::wstring& initial_path, int top_n);
 struct Detail;
 struct TuiState {
     const Detail* detail = nullptr;
+    bool has_history = false;
     bool color = true;
     Background background = Background::Unknown;
     int tip_start = 0;
