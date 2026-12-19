@@ -9,6 +9,8 @@
 #include <Windows.h>
 #endif
 
+enum class Background { Unknown, Dark, Light };
+
 struct CliOptions {
     int workers;
     int top_n;

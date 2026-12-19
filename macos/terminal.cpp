@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cerrno>
+#include <cstring>
+#include <cstdlib>
 #include <memory>
 
 namespace {
@@ -54,7 +56,7 @@ struct Terminal {
     }
 };
 
-enum Key { idle = -1, up = 256, down, other };
+enum Key { idle = -1, up = 256, down, other, light_background, dark_background };
 
 int read_byte(int timeout) {
     pollfd input = {STDIN_FILENO, POLLIN, 0};
@@ -65,11 +67,53 @@ int read_byte(int timeout) {
     return ch;
 }
 
+// Read an OSC reply as a single event, never as navigation or quit keys.
+int background_reply() {
+    std::string reply;
+    const long long deadline = now_ms() + 60;
+    for (;;) {
+        int left = (int)(deadline - now_ms());
+        if (left <= 0 || reply.size() >= 48) return idle;
+        int ch = read_byte(left);
+        if (ch == idle) return idle;
+        if (ch == '\a') break;
+        if (ch == 27) {
+            if (read_byte(35) != '\\') return idle;
+            break;
+        }
+        reply += (char)ch;
+    }
+    size_t pos = 0;
+    if (reply.compare(0, 7, "11;rgb:") == 0) pos = 7;
+    else if (reply.compare(0, 9, "4;-2;rgb:") == 0) pos = 9;
+    else return idle;
+
+    int rgb[3];
+    for (int i = 0; i < 3; ++i) {
+        size_t end = i == 2 ? reply.size() : reply.find('/', pos);
+        if (end == std::string::npos || end <= pos || end - pos > 4) return idle;
+        unsigned int value = 0, scale = 0;
+        for (; pos < end; ++pos) {
+            char c = reply[pos];
+            if (c >= 'A' && c <= 'F') c += 'a' - 'A';
+            if (c >= '0' && c <= '9') value = value * 16 + c - '0';
+            else if (c >= 'a' && c <= 'f') value = value * 16 + c - 'a' + 10;
+            else return idle;
+            scale = scale * 16 + 15;
+        }
+        rgb[i] = value * 255 / scale;
+        ++pos;
+    }
+    return 299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2] >= 128000
+        ? light_background : dark_background;
+}
+
 int read_key(int timeout) {
     int ch = read_byte(timeout);
     if (ch != 27) return ch;
     int prefix = read_byte(35);
     if (prefix == idle) return 27;
+    if (prefix == ']') return background_reply();
     if (prefix != '[' && prefix != 'O') return other;
     // CSI and application cursor sequences may arrive in separate reads.
     do ch = read_byte(35); while (ch >= 0x20 && ch < 0x40);
@@ -163,6 +207,15 @@ struct Browser {
     explicit Browser(const CliOptions& options)
         : opts(options), by_size(opts.sort_mode != "name"), show_all(opts.show_all) {
         frame.color = opts.ansi_available;
+        if (frame.color) {
+            frame.background = background_hint();
+            // iTerm2's default background is palette index -2. Other terminals
+            // can report it via OSC 11. Do not delay drawing while waiting.
+            const char* program = std::getenv("TERM_PROGRAM");
+            bool iterm = program && !std::getenv("TMUX") &&
+                         (!std::strcmp(program, "iTerm.app") || !std::strcmp(program, "iTerm2"));
+            std::cout << (iterm ? "\x1b]4;-2;?\x1b\\" : "\x1b]11;?\x1b\\") << std::flush;
+        }
         open_dir(opts.target_path);
     }
 
@@ -293,7 +346,9 @@ struct Browser {
             if (ch == 'q' || ch == 'Q' || ch == 27) return 0;
             if (ch == 3) return 130;
             dirty = ch != idle;
-            if (dirty) key(ch);
+            if (ch == light_background || ch == dark_background) {
+                frame.background = ch == light_background ? Background::Light : Background::Dark;
+            } else if (dirty) key(ch);
         }
         return 130;
     }

@@ -8,7 +8,8 @@
 #include <vector>
 
 bool enable_ansi_colors();
-std::string color_for_size(long long bytes, bool ansi);
+Background background_hint();
+std::string color_for_size(long long bytes, bool ansi, bool light_text = false);
 std::string render_bar(double fraction, int width, bool ansi, long long size_bytes);
 std::string escape_json(const std::string& s);
 std::string fmt_time(double seconds);

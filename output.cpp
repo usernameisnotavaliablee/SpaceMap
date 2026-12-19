@@ -27,7 +27,30 @@ bool enable_ansi_colors() {
 #endif
 }
 
-std::string color_for_size(long long bytes, bool ansi) {
+// Plain reports must not consume input or wait for an escape-sequence reply.
+Background background_hint() {
+#ifdef __APPLE__
+    const char* value = std::getenv("COLORFGBG");
+    const char* bg = value ? std::strrchr(value, ';') : nullptr;
+    if (!bg || !bg[1]) return Background::Unknown;
+    char* end;
+    long index = std::strtol(bg + 1, &end, 10);
+    if (*end || index < 0 || index > 255) return Background::Unknown;
+    if (index < 16) {
+        if (index == 7 || index == 15) return Background::Light;
+        if (index == 0 || index == 8) return Background::Dark;
+        return Background::Unknown;  // Other ANSI palette entries are theme-specific.
+    }
+    if (index >= 232) return index >= 244 ? Background::Light : Background::Dark;
+    index -= 16;
+    return 3 * (index / 36) + 6 * (index / 6 % 6) + index % 6 >= 25
+        ? Background::Light : Background::Dark;
+#else
+    return Background::Dark;
+#endif
+}
+
+std::string color_for_size(long long bytes, bool ansi, bool light_text) {
     if (!ansi) return "";
     if (bytes == 0) return "\x1b[2m"; // dim for zero size
 
@@ -58,6 +81,11 @@ std::string color_for_size(long long bytes, bool ansi) {
         g = 0;
     }
 
+    // Keep the bar gradient intact. Darken only labels on a light background.
+    if (light_text) {
+        r = r * 2 / 3;
+        g = g * 2 / 5;
+    }
     std::ostringstream ss;
     ss << "\x1b[38;2;" << r << ";" << g << ";0m";
     return ss.str();
@@ -172,6 +200,7 @@ void print_text_report(
     const std::vector<std::wstring>& skipped_dirs,
     const std::vector<std::wstring>& error_dirs) {
 
+    const bool light = ansi && background_hint() == Background::Light;
     int console_w = console_width(120);
 #ifdef __APPLE__
     const bool terminal = &out == &std::cout && isatty(STDOUT_FILENO);
@@ -212,7 +241,7 @@ void print_text_report(
     // Header
     out << "\n";
     if (ansi) {
-        out << "  \x1b[1;36m" << ws2s(display_text(target)) << "\x1b[0m\n";
+        out << (light ? "  \x1b[1;38;2;0;102;112m" : "  \x1b[1;36m") << ws2s(display_text(target)) << "\x1b[0m\n";
     } else {
         out << "  " << ws2s(display_text(target)) << "\n";
     }
@@ -251,7 +280,7 @@ void print_text_report(
         double pct = total_size > 0 ? (double)dsize / total_size * 100.0 : 0.0;
         double frac = max_size > 0 ? (double)dsize / max_size : 0.0;
         std::string bar = render_bar(frac, bar_max, ansi, dsize);
-        std::string clr = color_for_size(dsize, ansi);
+        std::string clr = color_for_size(dsize, ansi, light);
         std::string rst = ansi ? "\x1b[0m" : "";
 
         std::wstring name = fit_columns(display_text(display_folders[i].name), name_w);
@@ -332,7 +361,7 @@ void print_text_report(
             int path_w = std::max(1, std::min(50, console_w - 22));
             int padding = std::max(0, path_w - display_width(path));
 
-            std::string clr = color_for_size(top_files[i].size, ansi);
+            std::string clr = color_for_size(top_files[i].size, ansi, light);
             std::string rst = ansi ? "\x1b[0m" : "";
 
             out << "  " << std::right << std::setw(3) << (i + 1) << ".  "

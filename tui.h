@@ -60,6 +60,7 @@ void tui_run(const std::wstring& initial_path, int top_n);
 #else
 struct TuiState {
     bool color = true;
+    Background background = Background::Unknown;
     int tip_start = 0;
     long long scan_start_ms = 0;
     long long total_size = 0;

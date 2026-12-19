@@ -508,25 +508,33 @@ static std::wstring tui_u8_to_w(const char* s) { return utf8_to_wstring(s); }
 
 // ---- VT render: 24-bit color with Unicode box drawing ----
 
-// Pre-computed color escape sequences (avoid per-frame heap allocations)
 static const std::wstring rst = L"\x1b[0m";
-static const std::wstring VT_FG_BORDER = L"\x1b[38;2;80;80;80m";
-static const std::wstring VT_FG_DIM = L"\x1b[38;2;150;150;150m";
-static const std::wstring VT_FG_LABEL = L"\x1b[38;2;180;180;180m";
-static const std::wstring VT_FG_HINT = L"\x1b[38;2;160;160;160m";
-static const std::wstring VT_FG_STAT = L"\x1b[38;2;200;200;255m";
-static const std::wstring VT_FG_SEP = L"\x1b[38;2;120;120;120m";
-static const std::wstring VT_FG_CYAN = L"\x1b[38;2;0;200;200m";
-static const std::wstring VT_FG_WHITE = L"\x1b[38;2;255;255;255m";
-static const std::wstring VT_FG_TEXT = L"\x1b[38;2;220;220;220m";
-static const std::wstring VT_FG_TEXTHI = L"\x1b[38;2;255;255;255m";
-static const std::wstring VT_FG_SIZE = L"\x1b[38;2;150;150;150m";
-static const std::wstring VT_FG_BARDIM = L"\x1b[38;2;60;60;60m";
-static const std::wstring VT_FG_GREEN = L"\x1b[38;2;0;200;0m";
-static const std::wstring VT_FG_YELLOW = L"\x1b[38;2;200;200;0m";
-static const std::wstring VT_FG_YELLOWHI = L"\x1b[38;2;255;200;0m";
-static const std::wstring VT_FG_TEXTDIM = L"\x1b[38;2;200;200;200m";
 static const std::wstring VT_BG_SEL = L"\x1b[48;2;0;80;160m";
+
+// Use the terminal's own foreground when no background information is available.
+struct Palette {
+    Background background;
+    explicit Palette(Background bg) : background(bg) {}
+    std::wstring tone(const wchar_t* dark, const wchar_t* light) const {
+        if (background == Background::Unknown) return L"\x1b[39m";
+        return std::wstring(L"\x1b[38;2;") + (background == Background::Light ? light : dark) + L"m";
+    }
+
+    const std::wstring border = tone(L"80;80;80", L"145;151;159");
+    const std::wstring dim = tone(L"150;150;150", L"76;85;96");
+    const std::wstring label = tone(L"180;180;180", L"55;65;81");
+    const std::wstring hint = tone(L"160;160;160", L"72;81;94");
+    const std::wstring stat = tone(L"200;200;255", L"50;66;130");
+    const std::wstring sep = tone(L"120;120;120", L"110;116;125");
+    const std::wstring cyan = tone(L"0;200;200", L"0;99;111");
+    const std::wstring emphasis = tone(L"255;255;255", L"0;57;112");
+    const std::wstring text = tone(L"220;220;220", L"30;38;47");
+    const std::wstring bar_dim = tone(L"60;60;60", L"205;211;218");
+    const std::wstring green = tone(L"0;200;0", L"0;126;40");
+    const std::wstring yellow = tone(L"200;200;0", L"127;79;0");
+    const std::wstring yellow_hi = tone(L"255;200;0", L"99;55;0");
+    const std::wstring text_dim = tone(L"200;200;200", L"55;65;81");
+};
 
 void tui_render_vt(TuiState& state, int w, int h,
     int selected_index, int& scroll_offset,
@@ -534,6 +542,15 @@ void tui_render_vt(TuiState& state, int w, int h,
     bool show_top_files, bool is_scanning, bool is_top_loading,
     const std::vector<DirEntry>& entries_copy,
     const std::vector<FileInfo>& top_files_copy) {
+
+    static const Palette dark(Background::Dark);
+#ifdef __APPLE__
+    static const Palette light(Background::Light), neutral(Background::Unknown);
+    const Palette& colors = state.background == Background::Light ? light :
+                            state.background == Background::Dark ? dark : neutral;
+#else
+    const Palette& colors = dark;
+#endif
 
     // Per-frame line buffer for diff-based incremental refresh
     static std::vector<std::wstring> prev_lines;
@@ -599,26 +616,26 @@ void tui_render_vt(TuiState& state, int w, int h,
     // Line 0: Top border with breadcrumb
     {
         std::wstring line;
-        line += VT_FG_BORDER + L"\u250c\u2500" + VT_FG_CYAN;
+        line += colors.border + L"\u250c\u2500" + colors.cyan;
         std::wstring bc = fit_columns(display_text(breadcrumb), w - 14 - (int)total_str.size(), true);
         line += bc;
         int fill_w = w - 6 - display_width(bc) - (int)total_str.size();
-        line += VT_FG_DIM;
+        line += colors.dim;
         for (int i = 0; i < fill_w; i++) line += L'\u2500';
-        line += L' ' + VT_FG_WHITE + total_str + L' ' + VT_FG_BORDER + L"\u2500\u2510";
+        line += L' ' + colors.emphasis + total_str + L' ' + colors.border + L"\u2500\u2510";
         cur_lines.push_back(line);
     }
 
     // Line 1: Stats row
     {
         std::wstring line;
-        line += VT_FG_BORDER + L"\u2502 " + VT_FG_STAT;
+        line += colors.border + L"\u2502 " + colors.stat;
         std::wstring count = std::to_wstring(total_dirs) + L" dirs";
         line += count;
         int used = (int)count.size();
         auto stat = [&](const std::wstring& item) {
             if (used + 4 + (int)item.size() > w - 4) return;
-            line += VT_FG_SEP + L"  \u2502 " + VT_FG_STAT + item;
+            line += colors.sep + L"  \u2502 " + colors.stat + item;
             used += 4 + (int)item.size();
         };
         stat(total_str + L" total");
@@ -628,7 +645,7 @@ void tui_render_vt(TuiState& state, int w, int h,
                  L" (" + std::to_wstring(pct) + L"%)");
         }
         repeat_w(line, L' ', w - 4 - used);
-        line += VT_FG_BORDER + L" \u2502";
+        line += colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
 
@@ -645,24 +662,24 @@ void tui_render_vt(TuiState& state, int w, int h,
         // Header separator
         {
             std::wstring line;
-            line += L"\u251c" + VT_FG_DIM;
+            line += L"\u251c" + colors.dim;
             for (int i = 1; i < w - 1; i++) line += L'\u2500';
-            line += rst + VT_FG_BORDER + L"\u2524";
+            line += rst + colors.border + L"\u2524";
             cur_lines.push_back(line);
         }
 
         if (top_files_copy.empty()) {
             // Loading or empty state
             std::wstring line;
-            line += VT_FG_BORDER + L"\u2502 " + VT_FG_TEXTDIM;
+            line += colors.border + L"\u2502 " + colors.text_dim;
             line += column(is_top_loading ? L"Loading..." : L"No files found.", w - 4, false);
-            line += rst + VT_FG_BORDER + L" \u2502";
+            line += rst + colors.border + L" \u2502";
             cur_lines.push_back(line);
             // Fill remaining rows
             int visible_rows = rows + 2;
             for (int i = 1; i < visible_rows; i++) {
                 std::wstring fline;
-                fline += VT_FG_BORDER + L"\u2502";
+                fline += colors.border + L"\u2502";
                 repeat_w(fline, L' ', w - 2);
                 fline += L"\u2502";
                 cur_lines.push_back(fline);
@@ -671,18 +688,18 @@ void tui_render_vt(TuiState& state, int w, int h,
         // Column labels
         {
             std::wstring line;
-            line += L"\u2502 " + VT_FG_LABEL + L"Size";
+            line += L"\u2502 " + colors.label + L"Size";
             for (int i = 4; i < 10; i++) line += L' ';
-            line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + column(L"Path", w - 16, false);
-            line += rst + VT_FG_BORDER + L" \u2502";
+            line += colors.border + L"\u2502 " + colors.label + column(L"Path", w - 16, false);
+            line += rst + colors.border + L" \u2502";
             cur_lines.push_back(line);
         }
         // Separator
         {
             std::wstring line;
-            line += L"\u251c" + VT_FG_DIM;
+            line += L"\u251c" + colors.dim;
             for (int i = 1; i < w - 1; i++) line += L'\u2500';
-            line += rst + VT_FG_BORDER + L"\u2524";
+            line += rst + colors.border + L"\u2524";
             cur_lines.push_back(line);
         }
 
@@ -690,7 +707,7 @@ void tui_render_vt(TuiState& state, int w, int h,
             std::wstring line;
             int idx = scroll_offset + i;
             if (idx >= (int)top_files_copy.size()) {
-                line += VT_FG_BORDER + L"\u2502";
+                line += colors.border + L"\u2502";
                 repeat_w(line, L' ', w - 2);
                 line += L"\u2502";
                 cur_lines.push_back(line);
@@ -701,21 +718,21 @@ void tui_render_vt(TuiState& state, int w, int h,
             bool is_sel = (idx == selected_index);
 
             if (is_sel) line += VT_BG_SEL;
-            line += VT_FG_BORDER + L"\u2502 " + rst;
+            line += colors.border + L"\u2502 " + rst;
 
             // Size
             std::string ss = fmt_size(fi.size);
             std::wstring sz(ss.begin(), ss.end());
-            line += (is_sel ? VT_FG_YELLOWHI : VT_FG_YELLOW) + sz;
+            line += (is_sel ? colors.yellow_hi : colors.yellow) + sz;
             for (int p = (int)sz.size(); p < 10; p++) line += L' ';
-            line += VT_FG_BORDER + L"\u2502 " + rst;
+            line += colors.border + L"\u2502 " + rst;
 
             // Path (truncate to fit)
-            line += (is_sel ? VT_FG_WHITE : VT_FG_LABEL) +
+            line += (is_sel ? colors.emphasis : colors.label) +
                     column(display_text(fi.path), w - 16, true);
 
             if (is_sel) line += rst;
-            line += VT_FG_BORDER + L" \u2502";
+            line += colors.border + L" \u2502";
             cur_lines.push_back(line);
         }
         } // end of else (non-empty top files)
@@ -723,41 +740,41 @@ void tui_render_vt(TuiState& state, int w, int h,
     // Line 2: Header separator
     {
         std::wstring line;
-        line += L"\u251c" + VT_FG_DIM;
+        line += L"\u251c" + colors.dim;
         for (int i = 1; i < 2 + name_w; i++) line += L'\u2500';
         line += L'\u252c';
         for (int i = 0; i < size_w; i++) line += L'\u2500';
         line += L'\u252c';
         for (int i = 0; i < bar_w + 2; i++) line += L'\u2500';
-        line += rst + VT_FG_BORDER + L"\u2524";
+        line += rst + colors.border + L"\u2524";
         cur_lines.push_back(line);
     }
 
     // Line 3: Column labels
     {
         std::wstring line;
-        line += L"\u2502 " + VT_FG_LABEL + L"Name";
+        line += L"\u2502 " + colors.label + L"Name";
         for (int i = 4; i < name_w; i++) line += L' ';
-        line += VT_FG_BORDER + L"\u2502" + VT_FG_LABEL;
+        line += colors.border + L"\u2502" + colors.label;
         int sz_pad = (size_w - 4) / 2;
         for (int i = 0; i < sz_pad; i++) line += L' ';
         line += L"Size";
         for (int i = sz_pad + 4; i < size_w; i++) line += L' ';
-        line += VT_FG_BORDER + L"\u2502 " + VT_FG_LABEL + column(L"Distribution", bar_w, false);
-        line += rst + VT_FG_BORDER + L" \u2502";
+        line += colors.border + L"\u2502 " + colors.label + column(L"Distribution", bar_w, false);
+        line += rst + colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
 
     // Line 4: Header bottom
     {
         std::wstring line;
-        line += L"\u251c" + VT_FG_DIM;
+        line += L"\u251c" + colors.dim;
         for (int i = 1; i < 2 + name_w; i++) line += L'\u2500';
         line += L'\u253c';
         for (int i = 0; i < size_w; i++) line += L'\u2500';
         line += L'\u253c';
         for (int i = 0; i < bar_w + 2; i++) line += L'\u2500';
-        line += rst + VT_FG_BORDER + L"\u2524";
+        line += rst + colors.border + L"\u2524";
         cur_lines.push_back(line);
     }
 
@@ -766,7 +783,7 @@ void tui_render_vt(TuiState& state, int w, int h,
         std::wstring line;
         int idx = scroll_offset + i;
         if (idx >= (int)entries_copy.size()) {
-            line += VT_FG_BORDER + L"\u2502";
+            line += colors.border + L"\u2502";
             repeat_w(line, L' ', w - 2);
             line += L"\u2502";
             cur_lines.push_back(line);
@@ -778,12 +795,12 @@ void tui_render_vt(TuiState& state, int w, int h,
         bool is_sel = (idx == selected_index);
 
         if (is_sel) line += VT_BG_SEL;
-        line += VT_FG_BORDER + L"\u2502 " + rst;
+        line += colors.border + L"\u2502 " + rst;
 
         // Name
-        line += (is_sel ? VT_FG_WHITE : VT_FG_TEXT) +
+        line += (is_sel ? colors.emphasis : colors.text) +
                 column(display_text(e.name), name_w, false);
-        line += VT_FG_BORDER + L"\u2502" + rst;
+        line += colors.border + L"\u2502" + rst;
 
         // Size
         std::wstring sz;
@@ -795,10 +812,10 @@ void tui_render_vt(TuiState& state, int w, int h,
         } else {
             sz = L"0 B";
         }
-        line += (is_sel ? VT_FG_WHITE : VT_FG_DIM);
+        line += (is_sel ? colors.emphasis : colors.dim);
         for (int p = (int)sz.size(); p < size_w; p++) line += L' ';
         line += sz;
-        line += VT_FG_BORDER + L"\u2502 " + rst;
+        line += colors.border + L"\u2502 " + rst;
 
         // Gradient bar
         if (e_size > 0 && max_size > 0) {
@@ -815,7 +832,7 @@ void tui_render_vt(TuiState& state, int w, int h,
 
             line += fg(r, g, b);
             for (int bi = 0; bi < filled; bi++) line += L'\u2588';
-            line += VT_FG_BARDIM;
+            line += colors.bar_dim;
             for (int bi = filled; bi < bar_w; bi++) line += L'\u2591';
             line += rst;
         } else {
@@ -823,7 +840,7 @@ void tui_render_vt(TuiState& state, int w, int h,
         }
 
         if (is_sel) line += rst;
-        line += VT_FG_BORDER + L" \u2502";
+        line += colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
 
@@ -832,16 +849,16 @@ void tui_render_vt(TuiState& state, int w, int h,
     // Footer separator (shared)
     {
         std::wstring line;
-        line += L"\u251c" + VT_FG_DIM;
+        line += L"\u251c" + colors.dim;
         for (int i = 1; i < w - 1; i++) line += L'\u2500';
-        line += rst + VT_FG_BORDER + L"\u2524";
+        line += rst + colors.border + L"\u2524";
         cur_lines.push_back(line);
     }
 
     // Key hints
     {
         std::wstring line;
-        line += L"\u2502 " + VT_FG_HINT;
+        line += L"\u2502 " + colors.hint;
         std::wstring hint;
         if (show_top_files) {
             hint = L"UP/DOWN: Nav  |  Any key: Back  |  Q: Quit";
@@ -863,13 +880,13 @@ void tui_render_vt(TuiState& state, int w, int h,
         }
 #endif
         line += column(hint, w - 4, false);
-        line += rst + VT_FG_BORDER + L" \u2502";
+        line += rst + colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
 
     if (show_progress) {
         std::wstring line;
-        line += L"\u2502 " + VT_FG_HINT;
+        line += L"\u2502 " + colors.hint;
         int used = 0;
         int pct = (int)(scanned_count * 100LL / total_dirs);
         wchar_t suffix[64];
@@ -877,11 +894,11 @@ void tui_render_vt(TuiState& state, int w, int h,
         int prog_w = std::min(24, w - 14 - (int)wcslen(suffix));
         if (prog_w >= 4) {
             int filled = pct * prog_w / 100;
-            line += rst + VT_FG_WHITE + L"Scanning [" + VT_FG_GREEN;
+            line += rst + colors.emphasis + L"Scanning [" + colors.green;
             repeat_w(line, L'\u2588', filled);
-            line += VT_FG_BARDIM;
+            line += colors.bar_dim;
             repeat_w(line, L'\u2591', prog_w - filled);
-            line += rst + VT_FG_WHITE + suffix;
+            line += rst + colors.emphasis + suffix;
             used = 10 + prog_w + (int)wcslen(suffix);
             int room = w - 6 - used;
             if (room >= 8) {
@@ -889,25 +906,25 @@ void tui_render_vt(TuiState& state, int w, int h,
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 long long elapsed = std::max(0LL, now - state.scan_start_ms);
                 std::wstring tip = tui_u8_to_w(tip_for_elapsed(state.tip_start, elapsed, 2500));
-                line += rst + VT_FG_DIM + L"  " + column(tip, room, false);
+                line += rst + colors.dim + L"  " + column(tip, room, false);
                 used += room + 2;
             }
         } else {
             std::wstring short_pct = std::to_wstring(pct) + L"%";
-            line += rst + VT_FG_WHITE + short_pct;
+            line += rst + colors.emphasis + short_pct;
             used = (int)short_pct.size();
         }
         repeat_w(line, L' ', w - 4 - used);
-        line += rst + VT_FG_BORDER + L" \u2502";
+        line += rst + colors.border + L" \u2502";
         cur_lines.push_back(line);
     }
 
     // Bottom border
     {
         std::wstring line;
-        line += L"\u2514" + VT_FG_DIM;
+        line += L"\u2514" + colors.dim;
         for (int i = 1; i < w - 1; i++) line += L'\u2500';
-        line += rst + VT_FG_BORDER + L"\u2518";
+        line += rst + colors.border + L"\u2518";
         cur_lines.push_back(line);
     }
 

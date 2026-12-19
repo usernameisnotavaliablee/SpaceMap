@@ -114,6 +114,28 @@ def check(app, tmp):
         plain = re.sub(rb"\x1b\[[\d;]*m", b"", screen)
         rows = dict(re.findall(rb"\x1b\[(\d+);1H\x1b\[K([^\x1b]*)", plain))
         assert b"Q: Quit" in rows[b"23"] and "└".encode() in rows[b"24"]
+    iterm = dict(env, TERM_PROGRAM="iTerm.app", COLORFGBG="15;0")
+    iterm.pop("TMUX", None)
+    # A terminal reply outranks a stale environment hint, even in the file view.
+    terminal([app, "-i"], root, iterm, [
+        (b"", "\x1b]4;-2;?\x1b\\"), (b"", "\x1b[38;2;220;220;220m"),
+        (b"t", "video.MOV"), (b"\x1b]4;-2;rgb:FAFA/FaFa/ffff\x1b\\", "\x1b[38;2;0;99;111m"),
+        (b"", "video.MOV"), (b"t", "\x1b[38;2;30;38;47m"),
+        (b"", "\x1b[38;2;205;211;218m"), (b"q", "\x1b[?1049l")])
+    light = dict(env, TERM_PROGRAM="xterm", COLORFGBG="0;15")
+    terminal([app, "-i"], root, light, [
+        (b"", "\x1b]11;?\x1b\\"), (b"", "\x1b[38;2;30;38;47m"),
+        (b"\x1b]11;rgb:18/21/2a\a\x1b[B\r", "\x1b[38;2;0;200;200m"),
+        (b"", "子目录"), (b"q", "\x1b[?1049l")])
+    neutral = dict(env, COLORFGBG="")
+    terminal([app, "-i"], root, neutral, [
+        (b"", "\x1b[39m大目录"), (b"q", "\x1b[?1049l")])
+    mono = terminal([app, "-i", "--no-color"], root, iterm, [
+        (b"", "A: All"), (b"q", "\x1b[?1049l")])
+    assert b"\x1b]" not in mono and b"38;2;" not in mono
+    report = terminal([app], root, light, [(b"", "Done in")])
+    assert b"\x1b]" not in report and b"\x1b[38;2;0;200;0m" in report
+    assert "\x1b[38;2;0;80;0m大目录".encode() in report
     launcher = tmp / 'map.command'
     launcher.symlink_to(app)
     terminal([launcher], root, env, [
