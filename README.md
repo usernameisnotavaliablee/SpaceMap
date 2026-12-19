@@ -2,10 +2,9 @@
 
 [**English**](./README_EN.md) | **中文**
 
-![Platform](https://img.shields.io/badge/platform-Windows%2010+-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%2010+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![C++](https://img.shields.io/badge/C%2B%2B-11-orange)
-![Code Size](https://img.shields.io/badge/code--size-142%20KB-orange)
 
 **磁盘满了，不知道什么东西占了这么多空间？**
 
@@ -27,6 +26,22 @@ GIF实机演示+食用方法：
 
 ## 安装
 
+### macOS
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+cmake --build build --parallel
+cmake --install build --prefix "$HOME/.local" --strip
+```
+
+在项目根目录执行，构建需要 Apple Clang 和 CMake。确认 `~/.local/bin` 已在 `PATH` 中。在目标文件夹打开终端，输入 `map` 查看报表，输入 `map -i` 交互浏览。双击 `build/map.command` 会扫描可执行文件所在目录，按 `i` 进入交互模式。
+
+macOS 使用 `getattrlistbulk` 批量读取元数据，不支持时回退到 `readdir` 和 `fstatat`。统计文件逻辑大小，包含隐藏目录，跳过符号链接和嵌套挂载点。用 `-v` 查看跳过项和读取错误。
+
+运行 `python3 tests/macos.py build/map` 验证报表、缓存与交互按键。日常使用无需 Python。
+
+### Windows
+
 **推荐方式**（全局可用）：
 
 下载Releases中的最新版`map.exe`之后
@@ -42,9 +57,9 @@ build.bat
 
 ## 快速开始
 
-直接在使用文件管理器打开目标文件夹的情况下在地址栏输入`map`后回车即可
+Windows 可在文件资源管理器的地址栏输入 `map` 后回车。
 
-或在cd目标目录后：
+在 macOS 和 Windows 上都可以先进入目标目录，然后运行以下命令。
 ```bat
 map              # 扫描当前目录
 map -i           # 进入TUI交互模式（像 ncdu 一样浏览）
@@ -59,7 +74,7 @@ map -i           # 进入TUI交互模式（像 ncdu 一样浏览）
 |颜色/图表|渐变 + █ 柱状图|有，但 GUI|有，但 GUI|无|
 |交互模式|有（TUI）|有（GUI）|有（GUI）|无|
 |命令行|原生|需要 GUI|需要 GUI|原生|
-|依赖|无（单文件 exe）|需安装|需安装|需安装|
+|依赖|无第三方运行时（单文件）|需安装|需安装|需安装|
 |性能|多线程 + MFT 直读，2-5s/NTFS|慢|MFT 直读，快|单线程|
 |文件类型分类|✓|✓|✗（专业版才有）|✗|
 |脚本/自动化|✓（CLI 原生）|✗|✗|✓|
@@ -131,17 +146,17 @@ NTFS 卷根目录自动走 MFT 快速路径（`FSCTL_ENUM_USN_DATA` + bulk read�
 ## 特性
 
 - **24位渐变色** — 绿→黄→红，一眼看出大小分布
-- **智能折叠** — 0B 目录始终隐藏，小目录按需折叠
+- **智能折叠** — 默认隐藏空目录，小目录按需折叠
 - **自适应宽度** — 进度条和分隔线自动适配终端宽度
 - **CJK 支持** — 中日韩文件名正确截断，不会撑乱表格
 - **交互模式** — 像 ncdu 一样浏览目录，按 T 异步加载当前目录最大文件
 - **扫描小贴士** — 等待扫描时进度条旁滚动显示用法参数、磁盘冷知识、冷笑话
 - **命令提示** — 扫描完成后显示常用命令，方便快速上手
-- **双击友好** — 直接运行 map.exe 时自动等待，可按 i 进入交互模式
+- **双击友好** — 双击 `map.command` 或 `map.exe` 扫描后，按 `i` 进入交互模式
 - **线程安全** — 原子操作保护并发读写，无数据竞争
 - **优雅退出** — 超时机制防止卡死在慢速驱动器上
 - **Ctrl+C 友好** — 任意时刻Ctrl+C即可随时中断
-- **零依赖** — 单文件 exe，开箱即用
+- **零依赖** — 单个可执行文件，只需系统自带的库
 
 
 使用`-t N` 显示最大的N个文件
@@ -160,7 +175,8 @@ map -a D:\
 ```
 spacemap/
 ├── types.h           数据结构
-├── scanner.h/cpp     扫描引擎（Win32 API）
+├── scanner.h/cpp     通用扫描辅助函数与 Win32 遍历
+├── macos/            macOS 批量扫描与终端交互
 ├── mft.h/cpp         MFT 直读（NTFS 卷快速扫描）
 ├── stats.h/cpp       文件类型分类
 ├── output.h/cpp      输出渲染
@@ -282,7 +298,9 @@ static std::string get_extension(const wchar_t* name) {
 | Design | psd, ai, sketch, fig, xcf |
 | Other | 未匹配以上分类的扩展名 |
 
-### 3. Top-N 维护：插入排序 + 提前终止
+### 3. Top-N 维护
+
+macOS 的每个工作线程维护一个容量为 N 的最小堆，只为入选文件构造完整路径。扫描结束后合并各线程的候选。以下是 Windows 的实现。
 
 维护一个大小为 N 的有序 vector，新文件只有比最小元素大时才插入：
 
@@ -317,9 +335,12 @@ std::atomic<int> next_index(0);
 for (;;) {
     int i = next_index.fetch_add(1);  // 原子自增，返回旧值
     if (i >= total_count) break;
-    results[i] = get_dir_size(dir_paths[i], top_n);
+    auto& entry = folders[i];
+    long long before = result.stats.size;
+    accumulate_dir_size(result, join_path(target_scan, entry.name.c_str()), opts.top_n);
+    entry.size = result.stats.size - before;
+    prog.bytes_so_far.fetch_add(entry.size);
     prog.done_count.fetch_add(1);
-    prog.bytes_so_far.fetch_add(result.stats.size);
 }
 ```
 
@@ -349,17 +370,17 @@ if (mb <= 100) {
 
 ### 6. 智能折叠决策
 
-0B 目录始终隐藏；此外，当 >=40% 的子目录 >5MB 时，隐藏所有小目录以减少噪音：
+默认隐藏 0B 目录。当至少 40% 的子目录达到 5 MB 时，折叠小目录。`-a` 会展开所有目录。
 
 ```cpp
-// Always hide 0B folders; additionally hide <5MB if threshold met
-if (fsize == 0 || (hide_small && fsize < threshold)) {
+// threshold comes from fold_threshold(folders)
+if (!show_all && fsize < threshold) {
     small_folders.push_back(folders[i]);
 }
 ```
 
 **设计决策**：
-- 0B 目录：空目录或无权限目录，始终隐藏
+- 0B 目录：空目录或无权限目录，默认隐藏
 - 阈值 40%：近半目录大时就折叠，减少噪音
 - 最少 3 个目录：2 个目录时折叠没意义
 
@@ -527,6 +548,7 @@ while (parent >= 0) {
 
 | 终端 | ANSI 支持 | 预期行为 |
 |------|----------|----------|
+| macOS 终端（真彩色） | ✓ | 渐变色 + Unicode |
 | Windows Terminal | ✓ | 完整颜色 + Unicode |
 | PowerShell 7+ | ✓ | 完整颜色 + Unicode |
 | cmd.exe (Win10 1511+) | ✓ | 完整颜色 + Unicode |

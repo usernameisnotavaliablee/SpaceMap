@@ -2,16 +2,15 @@
 
 [English](./README_EN.md) | [**中文**](./README.md)
 
-![Platform](https://img.shields.io/badge/platform-Windows%2010+-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%2010+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![C++](https://img.shields.io/badge/C%2B%2B-11-orange)
-![Code Size](https://img.shields.io/badge/code--size-142%20KB-orange)
 
 **Disk full, but no idea what's eating all that space?**
 
 Explorer only shows one folder at a time, WinDirStat is bloated and slow to start, and `du` has no colors or charts.
 
-**SpaceMap** — a lightweight, fast, and good-looking command-line disk analyzer for Windows.
+**SpaceMap** — a lightweight, fast, and good-looking command-line disk analyzer for macOS and Windows.
 
 Screenshot:
 
@@ -55,6 +54,22 @@ map.exe D:\
 
 ## Installation
 
+### macOS
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+cmake --build build --parallel
+cmake --install build --prefix "$HOME/.local" --strip
+```
+
+Run these commands from the repository root with Apple Clang and CMake installed. Make sure `$HOME/.local/bin` is on your `PATH`. Open a terminal in the folder to scan and run `map` for the report or `map -i` to browse. Double-click `build/map.command` to scan the folder containing the executable, then press `i` to browse.
+
+macOS uses `getattrlistbulk` to read metadata in batches and falls back to `readdir` and `fstatat`. Totals use logical file sizes. Hidden folders are included. Links and nested mount points are skipped. Use `-v` to see skips and errors.
+
+Test with `python3 tests/macos.py build/map`. Python is only used by the tests.
+
+### Windows
+
 **Recommended** (globally accessible):
 
 Download the latest `map.exe` from Releases, then copy it to `C:\Windows` or any directory in your PATH. Run `map` from anywhere.
@@ -69,9 +84,9 @@ build.bat
 
 ## Quick Start
 
-Open the target folder in File Explorer, type `map` in the address bar and press Enter.
+On Windows, open the target folder in File Explorer, type `map` in the address bar and press Enter.
 
-Or `cd` to the target directory first:
+From the target folder on either platform, run the following commands.
 ```bat
 map              # Scan current directory
 map -i           # Interactive mode (browse like ncdu)
@@ -86,7 +101,7 @@ map -i           # Interactive mode (browse like ncdu)
 |Colors/Charts|Gradient + █ bars|Yes, but GUI|Yes, but GUI|None|
 |Interactive|Yes (TUI)|Yes (GUI)|Yes (GUI)|None|
 |CLI-native|Yes|Needs GUI|Needs GUI|Yes|
-|Dependencies|None (single exe)|Requires install|Requires install|Requires install|
+|Dependencies|None (single executable)|Requires install|Requires install|Requires install|
 |Performance|Multi-threaded + MFT direct read, 2-5s/NTFS|Slow|MFT direct read, fast|Single-threaded|
 |File type stats|✓|✓|✗ (Pro only)|✗|
 |Scripting|✓ (native CLI)|✗|✗|✓|
@@ -94,7 +109,7 @@ map -i           # Interactive mode (browse like ncdu)
 ## Usage
 
 ```
-map.exe [options] [path]
+map [options] [path]
 ```
 
 |Option|Description|
@@ -163,24 +178,25 @@ NTFS volume root directories automatically use the MFT fast path (`FSCTL_ENUM_US
 ## Features
 
 - **24-bit gradient colors** — Green → Yellow → Red, size distribution at a glance
-- **Smart collapsing** — 0B directories always hidden, small directories folded on demand
+- **Smart collapsing** — Empty directories hidden by default, small directories folded on demand
 - **Adaptive width** — Progress bars and separators auto-fit terminal width
 - **CJK support** — Chinese/Japanese/Korean filenames truncate correctly without breaking layout
 - **Interactive mode** — Browse directories like ncdu, press T to async-load largest files
 - **Scan tips** — While scanning, rotating tips appear next to the progress bar: usage flags, disk trivia, and dad jokes
 - **Command hints** — Shows useful commands after scan completion
-- **Double-click friendly** — Running map.exe directly waits for a keypress; press i to enter interactive mode
+- **Double-click friendly** — Double-click `map.command` or `map.exe` and press `i` after the scan to browse
 - **Thread-safe** — Atomic operations protect concurrent reads/writes, no data races
 - **Graceful exit** — Timeout mechanisms prevent hangs on slow drives
 - **Ctrl+C friendly** — Interrupt anytime
-- **Zero dependencies** — Single-file exe, works out of the box
+- **Zero dependencies** — One executable with only system libraries
 
 ## Project Structure
 
 ```
 spacemap/
 ├── types.h           Data structures
-├── scanner.h/cpp     Scan engine (Win32 API)
+├── scanner.h/cpp     Shared helpers and Win32 scanning
+├── macos/            macOS bulk scanning and terminal input
 ├── mft.h/cpp         MFT direct read (NTFS fast scan)
 ├── stats.h/cpp       File type classification
 ├── output.h/cpp      Output rendering
@@ -302,7 +318,9 @@ Files are automatically categorized by extension during scanning for quick ident
 | Design | psd, ai, sketch, fig, xcf |
 | Other | Anything not matching the above |
 
-### 3. Top-N Maintenance: Insertion Sort + Early Termination
+### 3. Top-N Maintenance
+
+On macOS each worker keeps a min-heap of up to N candidates. The scanner builds a full path only for a qualifying file, then merges candidates after the scan. The example below covers Windows.
 
 Maintains a sorted vector of size N. New files are only inserted when larger than the smallest element:
 
@@ -337,9 +355,12 @@ std::atomic<int> next_index(0);
 for (;;) {
     int i = next_index.fetch_add(1);  // Atomic increment, returns old value
     if (i >= total_count) break;
-    results[i] = get_dir_size(dir_paths[i], top_n);
+    auto& entry = folders[i];
+    long long before = result.stats.size;
+    accumulate_dir_size(result, join_path(target_scan, entry.name.c_str()), opts.top_n);
+    entry.size = result.stats.size - before;
+    prog.bytes_so_far.fetch_add(entry.size);
     prog.done_count.fetch_add(1);
-    prog.bytes_so_far.fetch_add(result.stats.size);
 }
 ```
 
@@ -369,17 +390,17 @@ if (mb <= 100) {
 
 ### 6. Smart Collapsing Decision
 
-0B directories are always hidden. Additionally, when >=40% of subdirectories are >5MB, all small directories are hidden to reduce noise:
+Empty directories are hidden by default. If at least 40% of subdirectories reach 5 MB, smaller ones are collapsed. Use `-a` to reveal them all.
 
 ```cpp
-// Always hide 0B folders; additionally hide <5MB if threshold met
-if (fsize == 0 || (hide_small && fsize < threshold)) {
+// threshold comes from fold_threshold(folders)
+if (!show_all && fsize < threshold) {
     small_folders.push_back(folders[i]);
 }
 ```
 
 **Design decisions**:
-- 0B directories: empty or permission-denied, always hidden
+- 0B directories: empty or permission-denied, hidden by default
 - 40% threshold: collapse when nearly half the dirs are large
 - Minimum 3 directories: collapsing 2 directories is pointless
 
@@ -555,6 +576,7 @@ Use `-v` to see which directories were skipped.
 
 | Terminal | ANSI Support | Expected Behavior |
 |------|----------|----------|
+| macOS Terminal (true color) | ✓ | RGB gradients + Unicode |
 | Windows Terminal | ✓ | Full color + Unicode |
 | PowerShell 7+ | ✓ | Full color + Unicode |
 | cmd.exe (Win10 1511+) | ✓ | Full color + Unicode |
