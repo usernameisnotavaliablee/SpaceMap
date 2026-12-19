@@ -1,0 +1,115 @@
+"""Run from the checkout with python3 tests/macos.py build/map."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+
+def terminal(command, root, env, actions, status=0):
+    master, slave = pty.openpty()
+    saved = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    process = subprocess.Popen(command, cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave)
+    try:
+        pending = b""
+        for key, expected in actions:
+            if isinstance(key, int):
+                process.send_signal(key)
+            else:
+                os.write(master, key)
+            end = time.monotonic() + 5
+            token = expected.encode()
+            while token not in pending:
+                if not select.select([master], [], [], max(0, end - time.monotonic()))[0]:
+                    raise AssertionError((expected, pending[-600:]))
+                pending += os.read(master, 65536)
+            pending = pending.split(token, 1)[1]
+        assert process.wait(timeout=5) == status
+        restored = termios.tcgetattr(slave)
+        # Darwin marks pending input for reprocessing when returning to ICANON.
+        for attrs in (restored, saved):
+            attrs[3] &= ~termios.PENDIN
+        assert restored == saved
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+        os.close(slave)
+
+
+def check(app, tmp):
+    env = dict(os.environ, TMPDIR=str(tmp), TERM="xterm-256color")
+    root = tmp / '目录 "空格" ]'
+    cache = tmp / "spacemap_cache.json"
+    mib = 1024 * 1024
+    sizes = {"大目录/video.MOV": 12*mib, "归档/子目录/a.zip": 7*mib,
+             ".git/index": 83, "小目录/notes.txt": 41, "root.py": 111}
+    for name, size in sizes.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as f:
+            f.truncate(size)
+    (root / "空目录").mkdir()
+    (root / "归档/loop").symlink_to(root)
+    (root / "link").symlink_to("root.py")
+
+    def run(*args):
+        return subprocess.check_output([app, *args], cwd=root, env=env, text=True, timeout=10)
+
+    report = run()
+    assert str(root) in report and "3 folders hidden" in report and "\x1b" not in report
+    assert "大目录" in report and "归档" in report and "File Types" in report
+    assert "Top " not in report and ".git" not in report
+    snapshot = json.loads(cache.read_text())
+    assert snapshot["total"] == dict(size=sum(sizes.values()), files=5, dirs=7, skipped=2, errors=0)
+    assert sum(t["size"] for t in snapshot["file_types"]) == sum(sizes.values())
+    assert cache.stat().st_mode & 0o077 == 0
+
+    verbose = run("-w", "1", "-v", "-t", "3")
+    assert "Skipped Directories (2)" in verbose and "loop" in verbose and "link" in verbose
+    assert verbose.index("video.MOV") < verbose.index("a.zip") < verbose.index("root.py")
+    fresh = run("-a", "-t", "3")
+    assert "5 folders" in fresh and ".git" in fresh and "空目录" in fresh
+    assert fresh == run("--all", "--top=3")
+    assert "Top 5 Largest Files" in run("-a", "--top=10")
+    ordered = run("-a", "--sort=name")
+    assert ordered.index(".git") < ordered.index("大目录") and "Top " not in ordered
+    output = tmp / "扫描 结果.txt"
+    assert not run("--no-color", "-o", output)
+    assert "\x1b" not in output.read_text() and "Done in " in output.read_text()
+
+    (root / "extra").write_bytes(b"+")
+    assert "files 5 " in run("-a")
+    os.utime(cache, (1, 1))
+    assert "files 6 " in run("-a")
+    assert "files 0 " in run("-a", "空目录")
+    assert "files 6 " in run("-a")
+    cache.write_text('{"path": "x", "scan_time_seconds": bad}\n')
+    assert "files 6 " in run("-a")
+
+    terminal([app, "-i"], root, env, [
+        (b"", "12.0 MB"), (b"\x1b[B\r", "子目录"), (b"t", "a.zip"),
+        (b"t\x7f", "大目录"), (b"a", "空目录"), (b"s", ".git"),
+        (b"t", "video.MOV"), (b"q", "\x1b[?1049l")])
+    terminal([app, "-i", "--no-color"], root, env, [
+        (b"", "Distribution"), (signal.SIGINT, "\x1b[?1049l")], 130)
+    launcher = tmp / 'map.command'
+    launcher.symlink_to(app)
+    terminal([launcher], root, env, [
+        (b"", "Press [i]"), (b"i", "Distribution"), (b"\x1b", "\x1b[?1049l")])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=".") as directory:
+        check(Path(sys.argv[1]).resolve(), Path(directory).resolve())
+    print("macOS CLI, cache, TUI and launch checks passed")
