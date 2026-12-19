@@ -242,6 +242,44 @@ def check(app, tmp):
                           ("Executables", "2.44 KB"), ("Other", "177 B")]:
         assert re.search(label + r"\s*│\s*" + amount, plain)
     assert "3.07 KB total" in plain
+    # The bundle panel uses the same exclusions and long-path traversal as
+    # the normal directory list, including when the path exceeds PATH_MAX.
+    sample = tmp / "bundle"
+    base = sample / "Tiny.app/Contents"
+    resources = base / "Resources"
+    (resources / "Recovery").mkdir(parents=True)
+    (resources / "ok").write_bytes(b"x" * 100)
+    (resources / "Recovery/ignored").write_bytes(b"x" * 500)
+
+    def check_bundle_total(total):
+        output = terminal([app, "-i"], sample, env, [
+            (b"", total), (b"b", "App breakdown"), (b"", total),
+            (b"", "Resources"), (b"q", "\x1b[?1049l")])
+        assert b"Partial" not in output
+
+    check_bundle_total("100 B total")
+    fd = os.open(resources, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for _ in range(9):
+            name = "a" * 128
+            os.mkdir(name, dir_fd=fd)
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open("deep", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd), "wb") as f:
+            f.write(b"x" * 800)
+    finally:
+        os.close(fd)
+    check_bundle_total("900 B total")
+
+    framework = base / "Frameworks/Widgets.framework/Versions/A/Widgets"
+    framework.parent.mkdir(parents=True)
+    framework.write_bytes(universal(False))
+    for mode in (0o644, 0o755):
+        framework.chmod(mode)
+        terminal([app, "-i"], sample, env, [
+            (b"", "B: App details"), (b"b", "Universal (1)"), (b"", "arm64"), (b"", "133 B"),
+            (b"", "x86_64"), (b"", "320 B"), (b"q", "\x1b[?1049l")])
     iterm = dict(env, TERM_PROGRAM="iTerm.app", COLORFGBG="15;0")
     iterm.pop("TMUX", None)
     # A terminal reply outranks a stale environment hint, even in the file view.

@@ -1,13 +1,10 @@
-#include "detail.h"
-#include "scanner.h"
-#include <fts.h>
+#include "bundle.h"
 #include <fcntl.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
-#include <cerrno>
 #include <cstring>
 
 bool app_name(const std::wstring& name) {
@@ -16,28 +13,33 @@ bool app_name(const std::wstring& name) {
         && (name[n-2] == 'p' || name[n-2] == 'P') && (name[n-1] == 'p' || name[n-1] == 'P');
 }
 
-namespace {
-enum Part { Frameworks, Resources, Executables, Localizations, Plugins, Other, Count };
-const wchar_t* labels[] = {L"Frameworks", L"Resources", L"Executables", L"Localizations",
-                           L"Plug-ins", L"Other"};
-
-Part classify(const FTSENT& e) {
-    if (e.fts_level == 0) return Other;
-    Part parent = (Part)e.fts_parent->fts_number;
-    const char* name = e.fts_name;
-    if (e.fts_namelen > 6 && !strcmp(name + e.fts_namelen - 6, ".lproj")) return Localizations;
-    if (parent != Other) return parent;
-    if (!strcmp(name, "Frameworks")) return Frameworks;
-    if (!strcmp(name, "Resources")) return Resources;
-    if (!strcmp(name, "MacOS")) return Executables;
-    if (!strcmp(name, "PlugIns")) return Plugins;
-    return Other;
+// Each path is relative to the selected app and ends in a slash. Classify
+// once per directory, with .lproj taking precedence inside any component.
+void Bundle::enter(const std::string& relative) {
+    part = Other;
+    framework.clear();
+    for (size_t pos = 0; pos < relative.size();) {
+        size_t end = relative.find('/', pos);
+        auto name = relative.substr(pos, end - pos);
+        pos = end + 1;
+        if (name.size() > 6 && name.compare(name.size() - 6, 6, ".lproj") == 0)
+            part = Localizations;
+        if (part == Other) {
+            if (name == "Frameworks") part = Frameworks;
+            else if (name == "Resources") part = Resources;
+            else if (name == "MacOS") part = Executables;
+            else if (name == "PlugIns") part = Plugins;
+        }
+        // Foo.framework/Foo and Foo.framework/Versions/A/Foo may be 0644.
+        if (name.size() > 10 && name.compare(name.size() - 10, 10, ".framework") == 0 &&
+            (pos == relative.size() || (relative.compare(pos, 9, "Versions/") == 0 &&
+             relative.find('/', pos + 9) == relative.size() - 1)))
+            framework = name.substr(0, name.size() - 10);
+    }
 }
 
-struct Slices {
-    long long arm = 0, intel = 0;
-    int files = 0;
-};
+namespace {
+using Slices = Bundle::Slices;
 
 // Universal binaries store the table in big endian. Validate each range and
 // inner Mach-O header before counting anything (Java classes share FAT_MAGIC).
@@ -72,47 +74,28 @@ void read_table(int fd, uint64_t bytes, unsigned count, Slices& total) {
     total.intel += found.intel;
 }
 
-void inspect_binary(const FTSENT& e, Slices& slices) {
-    const auto& st = *e.fts_statp;
-    if (st.st_size < 2 * (off_t)sizeof(mach_header_64) || (st.st_flags & SF_DATALESS)) return;
-    const char* ext = strrchr(e.fts_name, '.');
-    if (!(st.st_mode & 0111) && e.fts_parent->fts_number != Executables &&
+} // namespace
+
+void Bundle::file(int parent, const char* name, long long size, uint32_t mode, uint32_t flags) {
+    parts[part] += size;
+    if (size < 2 * (long long)sizeof(mach_header_64) || (flags & SF_DATALESS)) return;
+    const char* ext = strrchr(name, '.');
+    if (!(mode & 0111) && part != Executables && framework != name &&
         (!ext || (strcmp(ext, ".dylib") && strcmp(ext, ".so") && strcmp(ext, ".node")))) return;
-    int fd = open(e.fts_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    int fd = openat(parent, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return;
     fat_header h;
     if (pread(fd, &h, sizeof(h), 0) == sizeof(h)) {
         unsigned count = __builtin_bswap32(h.nfat_arch);
-        if (h.magic == FAT_CIGAM) read_table<fat_arch>(fd, st.st_size, count, slices);
-        if (h.magic == FAT_CIGAM_64) read_table<fat_arch_64>(fd, st.st_size, count, slices);
+        if (h.magic == FAT_CIGAM) read_table<fat_arch>(fd, size, count, slices);
+        if (h.magic == FAT_CIGAM_64) read_table<fat_arch_64>(fd, size, count, slices);
     }
     close(fd);
 }
-} // namespace
 
-void inspect_app(Detail& result) {
-    std::string root = ws2s(result.path);
-    char* paths[] = {&root[0], nullptr};
-    FTS* tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nullptr);
-    if (!tree) { result.partial = true; return; }
-    long long parts[Count] = {};
-    Slices slices;
-    while (!result.cancel && !g_interrupted) {
-        errno = 0;
-        FTSENT* e = fts_read(tree);
-        if (!e) { if (errno) result.partial = true; break; }
-        switch (e->fts_info) {
-            case FTS_D: e->fts_number = classify(*e); break;
-            case FTS_F:
-                if (!e->fts_level) { result.partial = true; break; }
-                parts[e->fts_parent->fts_number] += e->fts_statp->st_size;
-                result.total += e->fts_statp->st_size;
-                inspect_binary(*e, slices);
-                break;
-            case FTS_DNR: case FTS_ERR: case FTS_NS: result.partial = true; break;
-        }
-    }
-    fts_close(tree);
+void Bundle::finish(Detail& result) const {
+    const wchar_t* labels[] = {L"Frameworks", L"Resources", L"Executables", L"Localizations",
+                               L"Plug-ins", L"Other"};
     for (int i = 0; i < Count; ++i)
         if (parts[i]) result.row(labels[i], parts[i]);
     std::sort(result.rows.begin(), result.rows.end(),

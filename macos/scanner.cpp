@@ -1,4 +1,5 @@
 #include "scanner.h"
+#include "bundle.h"
 #include <sys/attr.h>
 #include <sys/stat.h>
 #include <sys/vnode.h>
@@ -104,6 +105,7 @@ struct Scan {
     int top_n;
     std::vector<DirEntry>* children;
     std::vector<DirEntry>* direct_files = nullptr;
+    Bundle* bundle = nullptr;
     const std::atomic<bool>* cancel;
     std::vector<std::string> stack;
     std::string base;
@@ -137,9 +139,10 @@ struct Scan {
         }
     }
 
-    void file(const char* name, off_t size) {
+    void file(int fd, const char* name, off_t size, uint32_t mode, uint32_t flags) {
         ++result.stats.files;
         result.stats.size += size;
+        if (bundle) return bundle->file(fd, name, size, mode, flags);
         // Only the current TUI level needs individual file names.
         if (direct_files) {
             direct_files->emplace_back();
@@ -169,7 +172,7 @@ struct Scan {
     void stat_entry(int fd, const char* name) {
         struct stat st;
         if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) log(true, name);
-        else if (S_ISREG(st.st_mode)) file(name, st.st_size);
+        else if (S_ISREG(st.st_mode)) file(fd, name, st.st_size, st.st_mode, st.st_flags);
         else if (S_ISDIR(st.st_mode)) {
             struct stat parent;
             if (fstat(fd, &parent) != 0) log(true, name);
@@ -210,6 +213,10 @@ struct Scan {
         struct attrlist attrs = {};
         attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
         attrs.commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE;
+        // Only B needs mode bits and the dataless flag. With PACK_INVAL_ATTRS
+        // these two uint32_t fields precede either directory or file data.
+        const uint32_t extra = bundle ? ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS : 0;
+        attrs.commonattr |= extra;
         attrs.dirattr = ATTR_DIR_MOUNTSTATUS;
         attrs.fileattr = ATTR_FILE_DATALENGTH;
         alignas(8) char buffer[32768];
@@ -231,7 +238,7 @@ struct Scan {
                 p += row.length;
                 if (!(row.returned.commonattr & ATTR_CMN_NAME)) { log(true); continue; }
                 const char* name = item + offsetof(Record, name) + row.name.attr_dataoffset;
-                const char* data = item + sizeof(row);
+                const char* data = item + sizeof(row) + (extra ? 8 : 0);
                 if (row.error || !(row.returned.commonattr & ATTR_CMN_OBJTYPE)) {
                     stat_entry(fd, name);
                 } else if (row.type == VDIR) {
@@ -241,13 +248,16 @@ struct Scan {
                     if (flags & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) log(false, name);
                     else folder(name);
                 } else if (row.type == VREG) {
-                    if (!(row.returned.fileattr & ATTR_FILE_DATALENGTH)) {
+                    if (!(row.returned.fileattr & ATTR_FILE_DATALENGTH) ||
+                        (row.returned.commonattr & extra) != extra) {
                         stat_entry(fd, name);
                         continue;
                     }
                     off_t size;
                     std::memcpy(&size, data, sizeof(size));
-                    file(name, size);
+                    uint32_t access[2] = {};
+                    if (extra) std::memcpy(access, item + sizeof(row), sizeof(access));
+                    file(fd, name, size, access[0], access[1]);
                 } else {
                     log(false, name);
                 }
@@ -258,6 +268,7 @@ struct Scan {
 
 void walk(Scan& scan, const std::wstring& root) {
     scan.stack.push_back(ws2s(root));
+    const size_t prefix = scan.stack.back().size() + (root.back() == L'/' ? 0 : 1);
     while (!scan.stack.empty() && !scan.stopped()) {
         scan.base = std::move(scan.stack.back());
         scan.stack.pop_back();
@@ -268,11 +279,23 @@ void walk(Scan& scan, const std::wstring& root) {
             scan.log(true);
             continue;
         }
+        if (scan.bundle) scan.bundle->enter(scan.base.substr(prefix));
         scan.read_directory(fd);
         close(fd);
     }
 }
 } // namespace
+
+void inspect_app(Detail& result) {
+    ScanResult out;
+    Scan scan(out, 0, nullptr, &result.cancel);
+    Bundle bundle;
+    scan.bundle = &bundle;
+    walk(scan, result.path);
+    result.total = out.stats.size;
+    result.partial = out.stats.errors != 0;
+    bundle.finish(result);
+}
 
 void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
     Scan scan(result, top_n, nullptr, nullptr);
