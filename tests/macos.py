@@ -315,6 +315,21 @@ def check_browser(app, tmp):
             (key + b"\x1b[B" + key, f"REQUEST {flag} {b}"), (b"q", "\x1b[?1049l")])
         assert screen.count(b"REQUEST") == 2
 
+    # Switch back while the older job is in flight. Only leaving history
+    # and entering it again should pick up the live file's new size.
+    for folder, size in [("now", 300), ("recent", 100), ("older", 80)]:
+        (tmp / folder).mkdir()
+        (tmp / folder / "clip").write_bytes(b"x" * size)
+    left, right = b"\x1b[D", b"\x1b[C"
+    def change_live():
+        (tmp / "now/clip").write_bytes(b"x" * 500)
+        (tmp / "hold-history").touch()
+        return left
+    terminal([app, "-i"], tmp / "now", env, [
+        (b"", "← History"), (left, "+200 B"), (left, "+220 B"), (right, "+200 B"),
+        (change_live, "Loading..."), (right, "+200 B"),
+        (b"\x7f", "← History"), (left, "+400 B"), (b"q", "\x1b[?1049l")])
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=".") as directory:

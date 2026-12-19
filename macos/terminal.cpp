@@ -306,7 +306,7 @@ struct Browser {
 
     ~Browser() {
         if (preview.pid) kill(preview.pid, SIGTERM);
-        if (detail) detail->cancel = true;
+        if (detail) detail->stop();
         if (current) current->cancel = true;
         if (top) top->cancel = true;
         // Only self-contained scans can outlive a slow/unresponsive volume.
@@ -394,13 +394,16 @@ struct Browser {
 
     void show_history(int index) {
         if (!current->done() || index >= (int)current->history.size()) return;
-        auto previous = std::move(detail);
-        if (previous) previous->cancel = true;
-        if (index < 0) return;
+        if (index < 0) {
+            detail->stop();
+            detail.reset();
+            return;
+        }
+        if (detail) detail->cancel = true;
         auto job = std::make_shared<Detail>();
         job->path = path;
         job->history = index;
-        if (previous && previous->ready) job->live = previous->live;
+        job->live = detail ? detail->live : std::make_shared<HistoryBaseline>();
         detail = job;
         detail_index = detail_scroll = 0;
         auto snapshot = current->history[index];
@@ -514,7 +517,7 @@ struct Browser {
         }
         if (detail) {
             if (ch == 'b' || ch == 'B' || ch == 127 || ch == 8) {
-                detail->cancel = true;
+                detail->stop();
                 detail.reset();
             } else if ((ch == up || ch == down) && detail->ready) {
                 int next = detail_index + (ch == up ? -1 : 1);

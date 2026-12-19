@@ -8,11 +8,6 @@
 #include <cstring>
 #include <map>
 
-struct LevelSizes {
-    long long direct = 0;
-    std::vector<DirEntry> dirs;
-};
-
 namespace {
 // macOS reports the source as com.apple.TimeMachine.YYYY-MM-DD-HHMMSS.local@/dev/...
 std::string timestamp(const char* source, const char* device) {
@@ -49,10 +44,10 @@ using Sizes = std::map<std::wstring, Pair>;
 
 // Only collect per-directory totals, including small, new and removed entries.
 // A root read failure must never show up as mass deletion or growth.
-bool measure(Detail& result, const std::wstring& path, int workers, LevelSizes& out) {
+bool measure(const std::atomic<bool>& cancel, const std::wstring& path, int workers, LevelSizes& out) {
     auto& dirs = out.dirs;
-    auto direct = get_dir_size(path, 0, &dirs, &result.cancel).stats;
-    if (direct.errors || result.cancel || g_interrupted) return false;
+    auto direct = get_dir_size(path, 0, &dirs, &cancel).stats;
+    if (direct.errors || cancel || g_interrupted) return false;
     out.direct = direct.size;
     auto* entries = dirs.data();
     size_t n = dirs.size();
@@ -60,15 +55,15 @@ bool measure(Detail& result, const std::wstring& path, int workers, LevelSizes& 
     auto* next = &index;
     dispatch_apply(worker_count_for((int)n, workers),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t) {
-        while (!result.cancel && !g_interrupted) {
+        while (!cancel && !g_interrupted) {
             size_t i = next->fetch_add(1);
             if (i >= n) break;
             auto& e = entries[i];
-            auto stats = get_dir_size(join_path(path, e.name.c_str()), 0, nullptr, &result.cancel).stats;
+            auto stats = get_dir_size(join_path(path, e.name.c_str()), 0, nullptr, &cancel).stats;
             e.size = stats.errors ? -1 : stats.size;
         }
     });
-    return !result.cancel && !g_interrupted;
+    return !cancel && !g_interrupted;
 }
 
 void collect(Detail& result, const LevelSizes& data, bool live, Sizes& sizes) {
@@ -120,18 +115,17 @@ std::vector<Snapshot> local_snapshots(const std::wstring& path) {
 void compare_snapshot(Detail& result, const Snapshot& snapshot, int workers) {
     LevelSizes past;
     result.summary = L"Comparison unavailable";
-    if (!readable(ws2s(snapshot.path), snapshot.source.c_str()) ||
-        !measure(result, snapshot.path, workers, past) ||
-        !readable(ws2s(snapshot.path), snapshot.source.c_str())) return;
-    // Compare every timestamp in this visit against the same fresh baseline.
-    if (!result.live) {
-        auto live = std::make_shared<LevelSizes>();
-        if (!measure(result, result.path, workers, *live)) return;
-        result.live = live;
-    }
+    const auto folder = ws2s(snapshot.path);
+    if (result.cancel || !readable(folder, snapshot.source.c_str())) return;
+    auto& live = *result.live;
+    std::call_once(live.once, [&] {
+        live.valid = measure(live.cancel, result.path, workers, live.sizes);
+    });
+    if (!live.valid || result.cancel || !measure(result.cancel, snapshot.path, workers, past) ||
+        !readable(folder, snapshot.source.c_str())) return;
     Sizes sizes;
     collect(result, past, false, sizes);
-    collect(result, *result.live, true, sizes);
+    collect(result, live.sizes, true, sizes);
     result.summary = snapshot.date + L" → now";
     using Change = std::pair<long long, Sizes::const_iterator>;
     std::vector<Change> changed;
