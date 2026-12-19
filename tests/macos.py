@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import resource
 import select
 import signal
 import struct
@@ -93,6 +94,19 @@ def check(app, tmp):
     output = tmp / "扫描 结果.txt"
     assert not run("--no-color", "-o", output)
     assert "\x1b" not in output.read_text() and "Done in " in output.read_text()
+
+    # Limit only this child process. Exercise a late write failure without
+    # filling a disk or changing the parent shell's resource limits.
+    def short_write():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (256, 256))
+
+    for target, limit, message in [(tmp / "missing/report.txt", None, "cannot open"),
+                                   (tmp / "short.txt", short_write, "cannot write")]:
+        proc = subprocess.run([app, "-o", target], cwd=root, env=env, text=True,
+                              capture_output=True, preexec_fn=limit, timeout=10)
+        assert proc.returncode == 1 and not proc.stdout and message in proc.stderr
+        assert str(target) in proc.stderr
 
     (root / "extra").write_bytes(b"+")
     assert "files 5 " in run("-a")

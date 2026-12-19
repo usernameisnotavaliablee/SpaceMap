@@ -882,7 +882,8 @@ int main(int argc, char* argv[]) {
         if (file_stream.is_open()) {
             out = &file_stream;
         } else {
-            std::cerr << "warning: cannot open output file: " << opts.output_file << std::endl;
+            std::cerr << "error: cannot open output file: " << opts.output_file << std::endl;
+            return 1;
         }
     }
 
@@ -890,6 +891,14 @@ int main(int argc, char* argv[]) {
                       total_files, total_dirs, total_skipped, total_errors,
                       file_types, top_files, elapsed, ansi,
                       opts.verbose, opts.show_all, all_skipped_dirs, all_error_dirs);
+
+    if (file_stream.is_open()) {
+        file_stream.close(); // A buffered write can fail only when closing.
+        if (!file_stream) {
+            std::cerr << "error: cannot write output file: " << opts.output_file << std::endl;
+            return 1;
+        }
+    }
 
 #ifdef _WIN32
     {
