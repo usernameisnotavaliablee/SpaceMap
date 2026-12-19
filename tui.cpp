@@ -632,7 +632,9 @@ void tui_render_vt(TuiState& state, int w, int h,
         cur_lines.push_back(line);
     }
 
-    const int rows = std::max(1, h - 9);
+    // Five header rows, then the separator, shortcuts and bottom border.
+    const bool show_progress = is_scanning && total_dirs > 0;
+    const int rows = std::max(1, h - 8 - (show_progress ? 1 : 0));
     int item_count = show_top_files ? (int)top_files_copy.size() : (int)entries_copy.size();
     scroll_offset = std::min(scroll_offset, std::max(0, item_count - rows));
     if (selected_index < scroll_offset) scroll_offset = selected_index;
@@ -657,7 +659,7 @@ void tui_render_vt(TuiState& state, int w, int h,
             line += rst + VT_FG_BORDER + L" \u2502";
             cur_lines.push_back(line);
             // Fill remaining rows
-            int visible_rows = h - 7;
+            int visible_rows = rows + 2;
             for (int i = 1; i < visible_rows; i++) {
                 std::wstring fline;
                 fline += VT_FG_BORDER + L"\u2502";
@@ -759,7 +761,7 @@ void tui_render_vt(TuiState& state, int w, int h,
         cur_lines.push_back(line);
     }
 
-    // Lines 5..h-4: Entries
+    // Directory entries
     for (int i = 0; i < rows; i++) {
         std::wstring line;
         int idx = scroll_offset + i;
@@ -865,38 +867,35 @@ void tui_render_vt(TuiState& state, int w, int h,
         cur_lines.push_back(line);
     }
 
-    // Progress bar
-    {
+    if (show_progress) {
         std::wstring line;
         line += L"\u2502 " + VT_FG_HINT;
         int used = 0;
-        if (is_scanning && total_dirs > 0) {
-            int pct = (int)(scanned_count * 100LL / total_dirs);
-            wchar_t suffix[64];
-            swprintf(suffix, 64, L"] %d%% (%d/%d)", pct, scanned_count, total_dirs);
-            int prog_w = std::min(24, w - 14 - (int)wcslen(suffix));
-            if (prog_w >= 4) {
-                int filled = pct * prog_w / 100;
-                line += rst + VT_FG_WHITE + L"Scanning [" + VT_FG_GREEN;
-                repeat_w(line, L'\u2588', filled);
-                line += VT_FG_BARDIM;
-                repeat_w(line, L'\u2591', prog_w - filled);
-                line += rst + VT_FG_WHITE + suffix;
-                used = 10 + prog_w + (int)wcslen(suffix);
-                int room = w - 6 - used;
-                if (room >= 8) {
-                    long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count();
-                    long long elapsed = std::max(0LL, now - state.scan_start_ms);
-                    std::wstring tip = tui_u8_to_w(tip_for_elapsed(state.tip_start, elapsed, 2500));
-                    line += rst + VT_FG_DIM + L"  " + column(tip, room, false);
-                    used += room + 2;
-                }
-            } else {
-                std::wstring short_pct = std::to_wstring(pct) + L"%";
-                line += rst + VT_FG_WHITE + short_pct;
-                used = (int)short_pct.size();
+        int pct = (int)(scanned_count * 100LL / total_dirs);
+        wchar_t suffix[64];
+        swprintf(suffix, 64, L"] %d%% (%d/%d)", pct, scanned_count, total_dirs);
+        int prog_w = std::min(24, w - 14 - (int)wcslen(suffix));
+        if (prog_w >= 4) {
+            int filled = pct * prog_w / 100;
+            line += rst + VT_FG_WHITE + L"Scanning [" + VT_FG_GREEN;
+            repeat_w(line, L'\u2588', filled);
+            line += VT_FG_BARDIM;
+            repeat_w(line, L'\u2591', prog_w - filled);
+            line += rst + VT_FG_WHITE + suffix;
+            used = 10 + prog_w + (int)wcslen(suffix);
+            int room = w - 6 - used;
+            if (room >= 8) {
+                long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                long long elapsed = std::max(0LL, now - state.scan_start_ms);
+                std::wstring tip = tui_u8_to_w(tip_for_elapsed(state.tip_start, elapsed, 2500));
+                line += rst + VT_FG_DIM + L"  " + column(tip, room, false);
+                used += room + 2;
             }
+        } else {
+            std::wstring short_pct = std::to_wstring(pct) + L"%";
+            line += rst + VT_FG_WHITE + short_pct;
+            used = (int)short_pct.size();
         }
         repeat_w(line, L' ', w - 4 - used);
         line += rst + VT_FG_BORDER + L" \u2502";

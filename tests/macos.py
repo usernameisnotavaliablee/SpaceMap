@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import struct
@@ -20,7 +21,7 @@ def terminal(command, root, env, actions, status=0):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     process = subprocess.Popen(command, cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave)
     try:
-        pending = b""
+        pending = output = b""
         for key, expected in actions:
             if isinstance(key, int):
                 process.send_signal(key)
@@ -31,7 +32,9 @@ def terminal(command, root, env, actions, status=0):
             while token not in pending:
                 if not select.select([master], [], [], max(0, end - time.monotonic()))[0]:
                     raise AssertionError((expected, pending[-600:]))
-                pending += os.read(master, 65536)
+                chunk = os.read(master, 65536)
+                pending += chunk
+                output += chunk
             pending = pending.split(token, 1)[1]
         assert process.wait(timeout=5) == status
         restored = termios.tcgetattr(slave)
@@ -39,6 +42,7 @@ def terminal(command, root, env, actions, status=0):
         for attrs in (restored, saved):
             attrs[3] &= ~termios.PENDIN
         assert restored == saved
+        return output
     finally:
         if process.poll() is None:
             process.kill()
@@ -103,6 +107,13 @@ def check(app, tmp):
         (b"t", "video.MOV"), (b"q", "\x1b[?1049l")])
     terminal([app, "-i", "--no-color"], root, env, [
         (b"", "Distribution"), (signal.SIGINT, "\x1b[?1049l")], 130)
+    for directory, keys in [(root, []), (root, [(b"t", "video.MOV")]),
+                            (root / "空目录", [(b"t", "No files found.")])]:
+        screen = terminal([app, "-i"], directory, env, [
+            (b"", "A: All"), *keys, (b"q", "\x1b[?1049l")])
+        plain = re.sub(rb"\x1b\[[\d;]*m", b"", screen)
+        rows = dict(re.findall(rb"\x1b\[(\d+);1H\x1b\[K([^\x1b]*)", plain))
+        assert b"Q: Quit" in rows[b"23"] and "└".encode() in rows[b"24"]
     launcher = tmp / 'map.command'
     launcher.symlink_to(app)
     terminal([launcher], root, env, [
