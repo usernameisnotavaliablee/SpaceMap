@@ -160,11 +160,13 @@ def check(app, tmp):
     def rename_and_refresh(src, dest):
         src.rename(dest)
         return b"r"
-    terminal([app, "-i", leaf.parent], tree, env, [
+    failed = terminal([app, "-i", leaf.parent], tree, env, [
         (b"", "146 B total"), (b"", "leaf"),
         (lambda: rename_and_refresh(leaf.parent, moved), "Read failed"),
         (b"t", "Read failed"), (b"t", "Distribution"),
         (lambda: rename_and_refresh(moved, leaf.parent), "146 B total"), (b"q", "\x1b[?1049l")])
+    assert b"0.00 B total" not in failed
+    terminal([app, "-i"], root / "空目录", env, [(b"", "0.00 B total"), (b"q", "\x1b[?1049l")])
     if os.geteuid() != 0:
         denied = tree / "denied"
         denied.mkdir()
@@ -352,6 +354,17 @@ def check_browser(app, tmp):
             (b"", "Space: Preview"), (key, f"REQUEST {flag} {a}"),
             (key + b"\x1b[B" + key, f"REQUEST {flag} {b}"), (b"q", "\x1b[?1049l")])
         assert screen.count(b"REQUEST") == 2
+
+    child = targets / "folder"
+    child.mkdir()
+    def rescan_file():
+        (child / "new").write_bytes(b"x" * 100)
+        gate.touch()
+        return b"r"
+    terminal([app, "-i"], targets, env, [
+        (b"", "Space: Preview"), (b"\x1b[B", b.name), (rescan_file, "Scanning ["),
+        (b"o", f"REQUEST -R {b}"), (finish_scan, "R: Refresh"),
+        (b" ", f"REQUEST -p {b}"), (b"q", "\x1b[?1049l")])
 
     # Switch back while the older job is in flight. Only leaving history
     # and entering it again should pick up the live file's new size.

@@ -431,7 +431,6 @@ struct Browser {
         // are already in direct_size and must not be added to the total twice.
         const long long subtree_size = frame.total_size - current->direct_size;
         bool mixed = finished && (current->direct_size > subtree_size || current->entries.empty());
-        if (finished && !mixed) std::vector<DirEntry>().swap(current->direct_files);
         frame.file_count = mixed ? current->direct_files.size() : 0;
         long long threshold = !finished || show_all ? 0 :
                               frame.file_count ? 1 : fold_threshold(current->entries);
@@ -443,7 +442,21 @@ struct Browser {
         for (const auto& entry : current->entries) {
             if (entry.size >= threshold || entry.partial || remembered(entry)) visible.push_back(entry);
         }
-        if (mixed) visible.insert(visible.end(), current->direct_files.begin(), current->direct_files.end());
+        auto& files = current->direct_files;
+        if (mixed) {
+            visible.insert(visible.end(), files.begin(), files.end());
+        } else {
+            // R already knows the direct files before subtrees finish. Keep
+            // the selected one actionable even if the new split would hide it.
+            if (reselect_file && !reselect.empty()) {
+                auto it = std::find_if(files.begin(), files.end(), remembered);
+                if (it != files.end()) {
+                    visible.push_back(*it);
+                    frame.file_count = 1;
+                }
+            }
+            if (finished) std::vector<DirEntry>().swap(files);
+        }
         if (finished || !by_size) {
             std::sort(visible.begin(), visible.end(), [&](const DirEntry& a, const DirEntry& b) {
                 if (by_size && a.size != b.size) return a.size > b.size;

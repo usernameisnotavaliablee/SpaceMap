@@ -621,12 +621,16 @@ void tui_render_vt(TuiState& state, int w, int h,
 #endif
     std::string tss = fmt_size(total_size);
     std::wstring total_str(tss.begin(), tss.end());
+    bool show_total = true;
 
     // Allow one column for each of the four borders and three inner gutters.
     int name_w = std::min(28, std::max(5, w - 30));
     int size_w = 10;
 #ifdef __APPLE__
-    if (state.partial && !total_size) total_str = L"?";
+    if (!total_size && (state.partial || is_scanning || (state.detail && is_top_loading))) {
+        total_str = state.partial ? L"?" : L"…";
+        show_total = false;
+    }
     bool history = state.detail && state.detail->history >= 0;
     bool delta_only = history && w < 33;
     if (history && !delta_only) name_w = std::min(28, w - 28);
@@ -656,6 +660,8 @@ void tui_render_vt(TuiState& state, int w, int h,
             count = is_top_loading ? L"Loading..." : state.detail->summary;
             if (!is_top_loading && state.detail->partial) count = L"Partial  " + count;
             count = fit_columns(count, w - 4);
+        } else if (state.completed < 0) {
+            count = L"Scanning...";
         } else if (state.unreadable) {
             count = L"Read failed";
         } else if (state.partial) {
@@ -674,7 +680,7 @@ void tui_render_vt(TuiState& state, int w, int h,
         if (state.file_count && !show_top_files)
             stat(std::to_wstring(state.file_count) + (state.file_count == 1 ? L" file" : L" files"));
 #endif
-        stat(total_str + L" total");
+        if (show_total) stat(total_str + L" total");
         if (is_scanning && total_dirs > 0) {
             int pct = (int)(scanned_count * 100LL / total_dirs);
             stat(std::to_wstring(scanned_count) + L"/" + std::to_wstring(total_dirs) +
