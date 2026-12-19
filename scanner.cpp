@@ -347,7 +347,7 @@ static std::string truncate_to_width(const std::string& s, int max_cols) {
         if (i + (size_t)len > n) break;
         for (int k = 1; k < len; k++) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
         int w = cp_width(cp);
-        if (cols + w > max_cols - 1 && i + len < n) {
+        if (cols + w > max_cols || (cols + w == max_cols && i + len < n)) {
             out += "\xe2\x80\xa6"; // …
             break;
         }

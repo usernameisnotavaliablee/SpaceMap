@@ -173,6 +173,9 @@ void print_text_report(
     const std::vector<std::wstring>& error_dirs) {
 
     int console_w = console_width(120);
+#ifdef __APPLE__
+    const bool terminal = &out == &std::cout && isatty(STDOUT_FILENO);
+#endif
     int sep_width = console_w > 4 ? console_w - 4 : 76;
     long long threshold = fold_threshold(folders);
 
@@ -199,7 +202,11 @@ void print_text_report(
         name_w = std::max(name_w, display_width(folder.name));
         max_size = std::max(max_size, folder.size.load(std::memory_order_relaxed));
     }
+#ifdef __APPLE__
+    if (terminal) name_w = std::min(name_w, std::max(10, (console_w - 26) / 2));
+#else
     name_w = std::min(name_w, std::max(10, console_w - 36));
+#endif
     int bar_max = std::max(1, std::min(60, console_w - name_w - 26));
 
     // Header
@@ -319,6 +326,9 @@ void print_text_report(
             if (path.find(prefix) == 0) path.erase(0, prefix.size());
 #endif
             path = display_text(std::move(path));
+#ifdef __APPLE__
+            if (terminal) path = fit_columns(path, console_w - 22, true);
+#endif
             int path_w = std::max(1, std::min(50, console_w - 22));
             int padding = std::max(0, path_w - display_width(path));
 
