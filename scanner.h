@@ -15,16 +15,24 @@ void setup_interrupt_handler();
 bool is_dot_dir(const wchar_t* name);
 bool should_skip(const wchar_t* name);
 std::wstring join_path(const std::wstring& base, const wchar_t* name);
-std::wstring search_pattern(const std::wstring& dir);
 std::wstring absolute_path(const wchar_t* input);
-std::wstring to_extended_path(const std::wstring& path);
 std::string ws2s(const std::wstring& ws);
 std::string fmt_size(long long b);
-HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd);
 int worker_count_for(int total_count, int requested_workers);
 
-// Scanning
+#ifdef _WIN32
+std::wstring search_pattern(const std::wstring& dir);
+std::wstring to_extended_path(const std::wstring& path);
+HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd);
+inline BOOL WINAPI console_ctrl_handler(DWORD) { g_interrupted.store(true); return TRUE; }
 ScanResult get_dir_size(const std::wstring& root, int top_n);
+#else
+std::wstring utf8_to_wstring(const std::string& s);
+// Supplying children lists just this level. Otherwise scan the whole subtree.
+ScanResult get_dir_size(const std::wstring& root, int top_n,
+                        std::vector<DirEntry>* children = nullptr,
+                        const std::atomic<bool>* cancel = nullptr);
+#endif
 
 // Progress tracking (shared state)
 struct ProgressState {
@@ -54,7 +62,5 @@ bool load_cache(const std::wstring& cache_path,
                 unsigned long long& total_skipped, unsigned long long& total_errors,
                 std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
                 double& elapsed, std::wstring& cached_path);
-
-inline BOOL WINAPI console_ctrl_handler(DWORD) { g_interrupted.store(true); return TRUE; }
 
 #endif

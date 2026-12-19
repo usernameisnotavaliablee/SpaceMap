@@ -5,7 +5,9 @@
 #include <vector>
 #include <unordered_map>
 #include <atomic>
+#ifdef _WIN32
 #include <Windows.h>
+#endif
 
 struct CliOptions {
     int workers;

@@ -1,0 +1,267 @@
+#include "scanner.h"
+#include <sys/attr.h>
+#include <sys/stat.h>
+#include <sys/vnode.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <memory>
+
+void setup_interrupt_handler() {
+    struct sigaction action = {};
+    action.sa_handler = [](int) { g_interrupted.store(true, std::memory_order_relaxed); };
+    sigemptyset(&action.sa_mask);
+    for (int sig : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) sigaction(sig, &action, nullptr);
+}
+
+// The scanner keeps paths in native UTF-8. Convert only at the UI/cache boundary.
+std::wstring utf8_to_wstring(const std::string& s) {
+    std::wstring out;
+    out.reserve(s.size());
+    std::mbstate_t state = {};
+    for (size_t i = 0; i < s.size();) {
+        unsigned char byte = s[i];
+        if (byte < 128) {
+            out += byte;
+            ++i;
+            continue;
+        }
+        wchar_t ch;
+        size_t n = std::mbrtowc(&ch, s.data() + i, s.size() - i, &state);
+        if (n == (size_t)-1 || n == (size_t)-2) {
+            // Preserve an undecodable byte on non-APFS volumes for subsequent open().
+            out += 0xdc00 + byte;
+            state = {};
+            ++i;
+        } else {
+            out += ch;
+            i += n;
+        }
+    }
+    return out;
+}
+
+std::string ws2s(const std::wstring& ws) {
+    std::string out;
+    out.reserve(ws.size());
+    std::mbstate_t state = {};
+    char buf[MB_LEN_MAX];
+    for (wchar_t ch : ws) {
+        if (ch < 128) out += (char)ch;
+        else if (ch >= 0xdc80 && ch <= 0xdcff) out += (char)(ch - 0xdc00);
+        else {
+            size_t n = std::wcrtomb(buf, ch, &state);
+            if (n != (size_t)-1) out.append(buf, n);
+        }
+    }
+    return out;
+}
+
+std::wstring absolute_path(const wchar_t* input) {
+    char* path = realpath(ws2s(input).c_str(), nullptr);
+    if (!path) return input;
+    std::wstring result = utf8_to_wstring(path);
+    free(path);
+    return result;
+}
+
+std::wstring join_path(const std::wstring& base, const wchar_t* name) {
+    return base.empty() || base.back() == L'/' ? base + name : base + L'/' + name;
+}
+
+namespace {
+const int dir_flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
+
+// A deep tree can exceed macOS's per-syscall PATH_MAX. Reopen it component
+// by component only on that slow path, without retaining a descriptor per level.
+int open_directory(const std::string& path) {
+    int fd = open(path.c_str(), dir_flags);
+    if (fd >= 0 || errno != ENAMETOOLONG) return fd;
+    fd = open(path[0] == '/' ? "/" : ".", dir_flags);
+    for (size_t i = 0; fd >= 0 && i < path.size();) {
+        if (path[i] == '/') { ++i; continue; }
+        size_t end = path.find('/', i);
+        int child = openat(fd, path.substr(i, end - i).c_str(), dir_flags);
+        close(fd);
+        fd = child;
+        i = end;
+    }
+    return fd;
+}
+
+bool smaller_first(const FileInfo& a, const FileInfo& b) { return a.size > b.size; }
+
+struct Scan {
+    ScanResult result;
+    int top_n;
+    std::vector<DirEntry>* children;
+    const std::atomic<bool>* cancel;
+    std::vector<std::string> stack;
+    std::string base;
+
+    Scan(int n, std::vector<DirEntry>* dirs, const std::atomic<bool>* stop)
+        : top_n(n), children(dirs), cancel(stop) {}
+
+    bool stopped() const {
+        return g_interrupted.load(std::memory_order_relaxed) ||
+               (cancel && cancel->load(std::memory_order_relaxed));
+    }
+
+    void log(bool error, const char* name = nullptr) {
+        auto& paths = error ? result.error_dirs : result.skipped_dirs;
+        if (error) ++result.stats.errors;
+        else ++result.stats.skipped;
+        if (paths.size() < ScanResult::MAX_LOGGED_DIRS)
+            paths.push_back(utf8_to_wstring(name ? base + name : base.substr(0, base.size() - 1)));
+    }
+
+    void folder(const char* name) {
+        if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) return;
+        std::wstring wide = utf8_to_wstring(name);
+        if (should_skip(wide.c_str())) {
+            log(false, name);
+        } else if (children) {
+            children->emplace_back();
+            children->back().name = std::move(wide);
+        } else {
+            stack.push_back(base + name);
+        }
+    }
+
+    void file(const char* name, off_t size) {
+        ++result.stats.files;
+        result.stats.size += size;
+        // Interactive scans only need sizes and, on demand, the largest files.
+        if (!cancel) {
+            const char* dot = strrchr(name, '.');
+            std::string ext = dot && dot != name ? dot : "";
+            for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            result.ext_sizes[ext] += size;
+            ++result.ext_counts[ext];
+        }
+        if (top_n <= 0) return;
+        auto& top = result.top_files;
+        if ((int)top.size() == top_n) {
+            if (size <= top.front().size) return;
+            std::pop_heap(top.begin(), top.end(), smaller_first);
+            top.pop_back();
+        }
+        top.push_back({utf8_to_wstring(base + name), size, {}});
+        std::push_heap(top.begin(), top.end(), smaller_first);
+    }
+
+    void stat_entry(int fd, const char* name) {
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) log(true, name);
+        else if (S_ISREG(st.st_mode)) file(name, st.st_size);
+        else if (S_ISDIR(st.st_mode)) folder(name);
+        else log(false, name);
+    }
+
+    // Never mix readdir and getattrlistbulk on the same file description.
+    void fallback(int fd) {
+        int fresh = openat(fd, ".", dir_flags);
+        if (fresh < 0) return log(true);
+        std::unique_ptr<DIR, decltype(&closedir)> dir(fdopendir(fresh), closedir);
+        if (!dir) { close(fresh); return log(true); }
+        while (!stopped()) {
+            errno = 0;
+            dirent* entry = readdir(dir.get());
+            if (!entry) {
+                if (errno) log(true);
+                return;
+            }
+            if (entry->d_type == DT_DIR) folder(entry->d_name);
+            else stat_entry(fresh, entry->d_name);
+        }
+    }
+
+    void read_directory(int fd) {
+        // Attribute groups begin on 8-byte boundaries. After the common fields
+        // directories carry a uint32_t mount status, regular files an off_t.
+        struct Record {
+            uint32_t length;
+            attribute_set_t returned;
+            uint32_t error;
+            attrreference_t name;
+            fsobj_type_t type;
+        };
+        static_assert(sizeof(Record) == 40, "unexpected Darwin attribute layout");
+        struct attrlist attrs = {};
+        attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+        attrs.commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE;
+        attrs.dirattr = ATTR_DIR_MOUNTSTATUS;
+        attrs.fileattr = ATTR_FILE_DATALENGTH;
+        alignas(8) char buffer[32768];
+        bool first = true;
+        while (!stopped()) {
+            int n = getattrlistbulk(fd, &attrs, buffer, sizeof(buffer), FSOPT_PACK_INVAL_ATTRS);
+            if (n == 0) return;
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (first) return fallback(fd);
+                return log(true);
+            }
+            first = false;
+            const char* p = buffer;
+            for (int i = 0; i < n; ++i) {
+                Record row;
+                std::memcpy(&row, p, sizeof(row));
+                const char* item = p;
+                p += row.length;
+                if (!(row.returned.commonattr & ATTR_CMN_NAME)) { log(true); continue; }
+                const char* name = item + offsetof(Record, name) + row.name.attr_dataoffset;
+                const char* data = item + sizeof(row);
+                if (row.error || !(row.returned.commonattr & ATTR_CMN_OBJTYPE)) {
+                    stat_entry(fd, name);
+                } else if (row.type == VDIR) {
+                    uint32_t flags = 0;
+                    if (row.returned.dirattr & ATTR_DIR_MOUNTSTATUS)
+                        std::memcpy(&flags, data, sizeof(flags));
+                    if (flags & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) log(false, name);
+                    else folder(name);
+                } else if (row.type == VREG) {
+                    if (!(row.returned.fileattr & ATTR_FILE_DATALENGTH)) {
+                        stat_entry(fd, name);
+                        continue;
+                    }
+                    off_t size;
+                    std::memcpy(&size, data, sizeof(size));
+                    file(name, size);
+                } else {
+                    log(false, name);
+                }
+            }
+        }
+    }
+};
+} // namespace
+
+ScanResult get_dir_size(const std::wstring& root, int top_n,
+                        std::vector<DirEntry>* children, const std::atomic<bool>* cancel) {
+    Scan scan(top_n, children, cancel);
+    scan.stack.push_back(ws2s(root));
+    while (!scan.stack.empty() && !scan.stopped()) {
+        scan.base = std::move(scan.stack.back());
+        scan.stack.pop_back();
+        ++scan.result.stats.dirs;
+        int fd = open_directory(scan.base);
+        if (scan.base.back() != '/') scan.base += '/';
+        if (fd < 0) {
+            scan.log(true);
+            continue;
+        }
+        scan.read_directory(fd);
+        close(fd);
+    }
+    std::sort_heap(scan.result.top_files.begin(), scan.result.top_files.end(), smaller_first);
+    return std::move(scan.result);
+}

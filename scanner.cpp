@@ -6,12 +6,18 @@
 #include <iostream>
 #include <thread>
 #include <unordered_map>
+#ifdef __APPLE__
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 
 std::atomic<bool> g_interrupted(false);
 
+#ifdef _WIN32
 void setup_interrupt_handler() {
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
 }
+#endif
 
 bool is_dot_dir(const wchar_t* name) {
     // Fast path: check first char
@@ -33,6 +39,7 @@ bool should_skip(const wchar_t* name) {
            wcscmp(name, L"PerfLogs") == 0;
 }
 
+#ifdef _WIN32
 std::wstring join_path(const std::wstring& base, const wchar_t* name) {
     if (base.empty()) return name;
     size_t base_len = base.size();
@@ -90,6 +97,7 @@ std::string ws2s(const std::wstring& ws) {
     WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), &s[0], n, NULL, NULL);
     return s;
 }
+#endif
 
 std::string fmt_size(long long b) {
     if (b < 0) return "0 B";
@@ -109,6 +117,7 @@ std::string fmt_size(long long b) {
     return std::string(buf);
 }
 
+#ifdef _WIN32
 HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd) {
     // Try FindFirstFileExW first for better performance
     HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, fd,
@@ -120,6 +129,7 @@ HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd) {
     }
     return h;
 }
+#endif
 
 int worker_count_for(int total_count, int requested_workers) {
     if (requested_workers > 0) {
@@ -133,6 +143,7 @@ int worker_count_for(int total_count, int requested_workers) {
     return (std::min)(workers, total_count);
 }
 
+#ifdef _WIN32
 // Extract extension from wide filename without converting entire string
 static std::string get_extension(const wchar_t* name) {
     const wchar_t* dot = NULL;
@@ -260,6 +271,7 @@ ScanResult get_dir_size(const std::wstring& root, int top_n) {
 
     return result;
 }
+#endif
 
 // 估算一个 Unicode 码点的终端显示宽度（CJK/全角/emoji 记 2 列，其余记 1 列）
 static int cp_width(unsigned int cp) {
@@ -310,12 +322,17 @@ static std::string truncate_to_width(const std::string& s, int max_cols) {
 
 // 查询当前控制台宽度（失败时返回 80）
 static int console_width() {
+#ifdef _WIN32
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (hOut != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hOut, &info)) {
         int w = info.srWindow.Right - info.srWindow.Left + 1;
         if (w > 0) return w;
     }
+#else
+    struct winsize size = {};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col) return size.ws_col;
+#endif
     return 80;
 }
 
