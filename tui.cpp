@@ -882,12 +882,18 @@ void tui_render_vt(TuiState& state, int w, int h,
         }
 #ifdef __APPLE__
         if (show_top_files) {
-            hint = w >= 61 ? L"UP/DOWN: Nav | Ctrl+C: Copy | Any key: Back | Q: Quit"
-                           : L"UP/DOWN | ^C Copy | Q Quit";
-        } else if (!is_scanning && !is_top_loading) {
-            hint = w >= 98 ? L"Q: Quit  |  ENTER: Open  |  BKSP: Back  |  S: Sort  |  A: All  |  T: Top Files  |  Ctrl+C: Copy"
-                 : w >= 80 ? L"Q: Quit | ENTER: Open | BKSP: Back | S: Sort | A: All | T: Top | ^C: Copy"
-                           : L"Q|ENTER|BKSP|S|A|T|^C Copy";
+            hint = w >= 60 ? L"Q: Quit  T: Back  Space: Preview  O: Finder  Ctrl+C: Copy"
+                 : w >= 47 ? L"Q Quit  T Back  Space View  O Find  ^C Copy"
+                           : L"Q|T|Space|O|^C";
+        } else if (!is_scanning) {
+            bool file = !entries_copy.empty() && entries_copy[selected_index].is_file;
+            std::wstring action = file ? L"Space: Preview" : L"Enter: Open";
+            hint = L"Q: Quit  " + action + L"  ⌫: Back  S: Sort  A: All  T: Top  R: Refresh  O: Finder  Ctrl+C: Copy";
+            if (display_width(hint) > w - 4)
+                hint = L"Q Quit  " + (file ? std::wstring(L"Space View") : L"Enter Open") +
+                       L"  ⌫ Back  S Sort  A All  T Top  R Refresh  O Find  ^C Copy";
+            if (display_width(hint) > w - 4)
+                hint = file ? L"Q|Space|⌫|S|A|T|R|O|^C" : L"Q|Enter|⌫|S|A|T|R|O|^C";
         }
         if (!state.notice.empty()) {
             hint = state.notice;

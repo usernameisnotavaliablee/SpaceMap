@@ -23,6 +23,8 @@ def terminal(command, root, env, actions, status=0):
     try:
         pending = output = b""
         for key, expected in actions:
+            if callable(key):
+                key = key()
             if isinstance(key, int):
                 process.send_signal(key)
             else:
@@ -111,6 +113,30 @@ def check(app, tmp):
     for copy_key in (b"\x03", b"\x1b[99;5u", b"\x1b[99;9u"):
         terminal([app, "-i"], root / "空目录", env, [
             (b"", "Ctrl+C: Copy"), (copy_key, "No selection"), (b"\x1b[27u", "\x1b[?1049l")])
+    for key in (b"o", b"O", b" "):
+        terminal([app, "-i"], root / "空目录", env, [
+            (b"", "R: Refresh"), (key, "No selection"), (b"q", "\x1b[?1049l")])
+    # R bypasses report sizes, keeps the selection as it moves and invalidates
+    # both parent and child results previously visited in this session.
+    tree = tmp / "refresh"
+    leaf = tree / "one" / "leaf"
+    leaf.mkdir(parents=True)
+    payload = leaf / "old.txt"
+    payload.write_bytes(b"x" * 250)
+    (tree / "two").mkdir()
+    (tree / "two" / "keep.txt").write_bytes(b"x" * 110)
+    run(tree)
+    payload.write_bytes(b"x" * 30)
+    def change_leaf():
+        payload.rename(leaf / "new.txt")
+        (leaf / "new.txt").write_bytes(b"x" * 146)
+        return b"r"
+    terminal([app, "-i"], tree, env, [
+        (b"", "360 B total"), (b" ", "Select a file"), (b"R", "140 B total"),
+        (b"\r", "leaf"), (b"\r", "old.txt"), (b"", "Space: Preview"),
+        (b"\x7f", "leaf"), (change_leaf, "146 B total"),
+        (b"\r", "new.txt"), (b"\x7f\x7f", "256 B total"), (b"t", "new.txt"),
+        (b"R", "R: Refresh"), (b"q", "\x1b[?1049l")])
     for directory, keys in [(root, []), (root, [(b"t", "video.MOV")]),
                             (root / "空目录", [(b"t", "No files found.")])]:
         screen = terminal([app, "-i"], directory, env, [

@@ -4,6 +4,8 @@
 #include "tips.h"
 #include <dispatch/dispatch.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <spawn.h>
 #include <poll.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -16,6 +18,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <memory>
+
+extern char** environ;
 
 namespace {
 long long now_ms() {
@@ -144,6 +148,36 @@ bool copy_path(const std::wstring& path) {
     return pclose(pipe) == 0 && ok;
 }
 
+// Pass one absolute path as a single argument. Neither helper owns the TTY.
+struct SystemAction {
+    pid_t pid = 0;
+
+    bool start(const char* tool, const char* flag, const std::wstring& target) {
+        if (pid) return true; // Ignore key repeat while the window is open.
+        std::string path = ws2s(target);
+        char* args[] = {const_cast<char*>(tool), const_cast<char*>(flag), &path[0], nullptr};
+        posix_spawn_file_actions_t io;
+        if (posix_spawn_file_actions_init(&io)) return false;
+        pid_t child = 0;
+        bool ok = !posix_spawn_file_actions_addopen(&io, 0, "/dev/null", O_RDWR, 0) &&
+                  !posix_spawn_file_actions_adddup2(&io, 0, 1) &&
+                  !posix_spawn_file_actions_adddup2(&io, 0, 2) &&
+                  !posix_spawn(&child, tool, &io, nullptr, args, environ);
+        posix_spawn_file_actions_destroy(&io);
+        if (ok) pid = child;
+        return ok;
+    }
+
+    bool failed() {
+        if (!pid) return false;
+        int status = 0;
+        pid_t result = waitpid(pid, &status, WNOHANG);
+        if (result == 0 || (result < 0 && errno == EINTR)) return false;
+        pid = 0;
+        return result < 0 || (WIFEXITED(status) && WEXITSTATUS(status) != 0);
+    }
+};
+
 std::wstring breadcrumb(const std::wstring& path) {
     std::wstring text = L" /";
     for (size_t start = 1; start < path.size();) {
@@ -221,7 +255,8 @@ struct Browser {
     dispatch_group_t work = dispatch_group_create();
     std::shared_ptr<Scan> current, top;
     std::unordered_map<std::wstring, std::shared_ptr<Scan>> cache;
-    std::wstring path, trail;
+    std::wstring path, trail, reselect;
+    SystemAction preview, finder;
     std::vector<DirEntry> visible;
     TuiState frame;
     int selected = 0, scroll = 0, top_selected = 0, top_scroll = 0;
@@ -245,6 +280,7 @@ struct Browser {
     }
 
     ~Browser() {
+        if (preview.pid) kill(preview.pid, SIGTERM);
         if (current) current->cancel = true;
         if (top) top->cancel = true;
         // Only self-contained scans can outlive a slow/unresponsive volume.
@@ -252,11 +288,23 @@ struct Browser {
         dispatch_release(work);
     }
 
-    void open_dir(std::wstring target) {
+    void open_dir(std::wstring target, bool fresh = false) {
         bool initial = !current;
+        reselect = fresh && !visible.empty() ? visible[selected].name : L"";
         if (current) {
-            if (current->done()) cache[path] = current;
+            if (!fresh && current->done()) cache[path] = current;
             else current->cancel = true;
+        }
+        if (fresh) {
+            // A changed subtree also makes its ancestors' totals stale.
+            auto contains = [](const std::wstring& parent, const std::wstring& child) {
+                return parent == L"/" || (child.compare(0, parent.size(), parent) == 0 &&
+                       (child.size() == parent.size() || child[parent.size()] == L'/'));
+            };
+            for (auto it = cache.begin(); it != cache.end();) {
+                if (contains(path, it->first) || contains(it->first, path)) it = cache.erase(it);
+                else ++it;
+            }
         }
         path = std::move(target);
         trail = breadcrumb(path);
@@ -322,6 +370,11 @@ struct Browser {
             });
         }
         selected = std::max(0, std::min(selected, (int)visible.size() - 1));
+        if (finished && !reselect.empty()) {
+            for (size_t i = 0; i < visible.size(); ++i)
+                if (visible[i].name == reselect) { selected = (int)i; break; }
+            reselect.clear();
+        }
     }
 
     void draw(bool loading) {
@@ -337,24 +390,36 @@ struct Browser {
                       top && !loading ? top->top : empty);
     }
 
-    void copy_selection() {
+    void notify(std::wstring message) {
+        frame.notice = std::move(message);
+        notice_until = now_ms() + 1500;
+    }
+
+    void act_on_selection(int ch) {
         std::wstring target;
         if (top) {
             if (top->done() && !top->top.empty()) target = top->top[top_selected].path;
         } else if (!visible.empty()) {
             target = join_path(path, visible[selected].name.c_str());
         }
-        if (target.empty()) frame.notice = L"No selection";
-        else if (copy_path(target)) frame.notice = L"Copied  " + display_text(target);
-        else frame.notice = L"Copy failed";
-        notice_until = now_ms() + 1500;
+        if (target.empty()) return notify(L"No selection");
+        if (ch == 3) {
+            notify(copy_path(target) ? L"Copied  " + display_text(target) : L"Copy failed");
+        } else if (ch == ' ') {
+            if (!top && !visible[selected].is_file) return notify(L"Select a file");
+            if (!preview.start("/usr/bin/qlmanage", "-p", target)) notify(L"Preview failed");
+        } else if (!finder.start("/usr/bin/open", "-R", target)) notify(L"Finder failed");
     }
 
     void key(int ch) {
         frame.notice.clear();
-        if (ch == 3) {
-            copy_selection();
+        if (ch == 3 || ch == ' ' || ch == 'o' || ch == 'O') {
+            act_on_selection(ch);
+        } else if (ch == 'r' || ch == 'R') {
+            if (top) { top->cancel = true; top.reset(); }
+            open_dir(path, true);
         } else if (ch == up || ch == down) {
+            reselect.clear();
             int& index = top ? top_selected : selected;
             int count = top ? (top->done() ? (int)top->top.size() : 0) : (int)visible.size();
             index = std::max(0, std::min(count - 1, index + (ch == up ? -1 : 1)));
@@ -387,6 +452,8 @@ struct Browser {
             if (width != w || height != h) { width = w; height = h; dirty = true; }
             int completed = current->completed;
             if (completed != frame.completed) { refresh(completed); dirty = true; }
+            if (preview.failed()) { notify(L"Preview failed"); dirty = true; }
+            if (finder.failed()) { notify(L"Finder failed"); dirty = true; }
             if (!frame.notice.empty() && now_ms() >= notice_until) {
                 frame.notice.clear();
                 dirty = true;
