@@ -69,12 +69,20 @@ enum Key { idle = -1, up = 256, down, shift_up, shift_down, left, right, other,
            light_background, dark_background };
 
 int read_byte(int timeout) {
+    if (g_interrupted) return idle;
     pollfd input = {STDIN_FILENO, POLLIN, 0};
     int n = poll(&input, 1, timeout);
     if (n == 0 || (n < 0 && errno == EINTR)) return idle;
-    unsigned char ch;
-    if (n < 0 || read(STDIN_FILENO, &ch, 1) != 1) return 'q';
-    return ch;
+    if (n > 0 && !(input.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+        unsigned char ch;
+        ssize_t bytes = read(STDIN_FILENO, &ch, 1);
+        if (bytes == 1) return ch;
+        if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) return idle;
+    }
+    // A closing PTY may deliver EOF without SIGHUP. Cancel ongoing scans
+    // even if the terminal vanished in the middle of an escape sequence.
+    g_interrupted = true;
+    return idle;
 }
 
 // Read an OSC reply as a single event, never as navigation or quit keys.
@@ -611,6 +619,7 @@ struct Browser {
             was_loading = loading;
             last_tip = tip;
             int ch = read_key(scanning || loading ? 40 : 200);
+            if (g_interrupted) break;
             if (ch == 'q' || ch == 'Q' || ch == 27) return 0;
             dirty = ch != idle;
             if (ch == light_background || ch == dark_background) {

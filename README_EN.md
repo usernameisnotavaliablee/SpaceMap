@@ -104,7 +104,7 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 | `B` | Inspect a selected macOS `.app`. Press `B` or Backspace to return |
 | `←` / `→` | Only when `← History` appears. Move to older or newer local Time Machine snapshots |
 | `Ctrl+C` | Copy the selected item’s absolute path in the macOS browser, including in the largest-files view |
-| `Q` / `Esc` | Quit the browser |
+| `Q` / `Esc` | Quit the browser and return to the shell |
 
 **What takes up space inside an app?** Run `map -i /Applications` on macOS, select an app and press `B`. The table breaks the bundle down into frameworks, resources, executables, localizations, plug-ins and other files. Nested `.lproj` folders count only toward localizations. Enter still browses the bundle like any other folder.
 
@@ -121,6 +121,8 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 For example, a 60 MB `photo.jpg` next to a 40 MB `music/` gives you two interactive rows. The report’s folder table lists only `music/`, while the total still includes all 100 MB. Press `T` to search across levels regardless of the split.
 
 **Copying paths.** The clipboard receives the full path without the display ellipsis or the directory marker. The footer briefly shows `Copied`, `No selection` or `Copy failed`. `⌘C` also works when forwarded by the terminal. If iTerm2 reserves it for selected text, use `Ctrl+C`. In a regular scan, `Ctrl+C` still interrupts the scan.
+
+**Closing the terminal.** On macOS, when closing a window or tab disconnects the terminal, `map -i` cancels scans, closes its preview and exits. Detaching from tmux leaves the program running in that session.
 
 **Terminal colors.** On startup, the macOS browser queries the terminal’s background. Without a reply it uses `COLORFGBG` or falls back to the terminal’s default foreground. Plain reports use the environment hint alone. When scanning finishes, the progress and tip row gives its space back to the list.
 

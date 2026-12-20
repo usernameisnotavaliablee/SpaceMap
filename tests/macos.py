@@ -16,6 +16,7 @@ import termios
 import time
 
 SHIFT_UP, SHIFT_DOWN = b"\x1b[1;2A", b"\x1b[1;2B"
+CLOSE_TERMINAL = object()
 
 
 def selected_names(screen):
@@ -32,6 +33,13 @@ def terminal(command, root, env, actions, status=0):
     try:
         pending = output = b""
         for key, expected in actions:
+            if key is CLOSE_TERMINAL:
+                # No controlling terminal here: closing the PTY must work
+                # even when no shell forwards a hangup signal.
+                os.close(master)
+                master = -1
+                assert process.wait(timeout=5) == status
+                return output
             if callable(key):
                 key = key()
             if isinstance(key, int):
@@ -58,7 +66,8 @@ def terminal(command, root, env, actions, status=0):
         if process.poll() is None:
             process.kill()
             process.wait()
-        os.close(master)
+        if master >= 0:
+            os.close(master)
         os.close(slave)
 
 
@@ -131,6 +140,10 @@ def check(app, tmp):
         (b"t", "video.MOV"), (b"q", "\x1b[?1049l")])
     terminal([app, "-i", "--no-color"], root, env, [
         (b"", "Distribution"), (signal.SIGINT, "\x1b[?1049l")], 130)
+    terminal([app, "-i"], root / "空目录", env, [
+        (b"", "Ctrl+C: Copy"), (b"\x03", "No selection"), (signal.SIGHUP, "\x1b[?1049l")], 130)
+    terminal([app, "-i"], root, env, [
+        (b"", "R: Refresh"), (b"t", "video.MOV"), (CLOSE_TERMINAL, None)], 130)
     # No selection: exercise copy shortcuts without changing the user's clipboard.
     for copy_key in (b"\x03", b"\x1b[99;5u", b"\x1b[99;9u"):
         terminal([app, "-i"], root / "空目录", env, [
@@ -357,6 +370,8 @@ def check_browser(app, tmp):
     (root / "Audio.mov").write_bytes(b"x" * 200)
     gate = tmp / "hold-scan"
     gate.touch()
+    terminal([app, "-i"], root, env, [
+        (b"", "Scanning ["), (CLOSE_TERMINAL, None)], 130)
 
     def finish_scan():
         gate.unlink()
@@ -381,6 +396,8 @@ def check_browser(app, tmp):
     a, b = targets / "first.txt", targets / "换 一个.txt"
     a.write_bytes(b"123")
     b.write_bytes(b"12")
+    terminal([app, "-i"], targets, env, [
+        (b"", "Space: Preview"), (b" ", f"REQUEST -p {a}"), (CLOSE_TERMINAL, None)], 130)
     for key, flag in [(b" ", "-p"), (b"o", "-R")]:
         screen = terminal([app, "-i"], targets, env, [
             (b"", "Space: Preview"), (key, f"REQUEST {flag} {a}"),
