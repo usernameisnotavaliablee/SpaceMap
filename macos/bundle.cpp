@@ -76,9 +76,11 @@ void read_table(int fd, uint64_t bytes, unsigned count, Slices& total) {
 
 } // namespace
 
-void Bundle::file(int parent, const char* name, long long size, uint32_t mode, uint32_t flags) {
+void Bundle::file(int parent, const char* name, long long size, long long length,
+                  uint32_t mode, uint32_t flags) {
     parts[part] += size;
-    if (size < 2 * (long long)sizeof(mach_header_64) || (flags & SF_DATALESS)) return;
+    // Mach-O offsets refer to the data fork, even for sparse or compressed files.
+    if (length < 2 * (long long)sizeof(mach_header_64) || (flags & SF_DATALESS)) return;
     const char* ext = strrchr(name, '.');
     if (!(mode & 0111) && part != Executables && framework != name &&
         (!ext || (strcmp(ext, ".dylib") && strcmp(ext, ".so") && strcmp(ext, ".node")))) return;
@@ -87,8 +89,8 @@ void Bundle::file(int parent, const char* name, long long size, uint32_t mode, u
     fat_header h;
     if (pread(fd, &h, sizeof(h), 0) == sizeof(h)) {
         unsigned count = __builtin_bswap32(h.nfat_arch);
-        if (h.magic == FAT_CIGAM) read_table<fat_arch>(fd, size, count, slices);
-        if (h.magic == FAT_CIGAM_64) read_table<fat_arch_64>(fd, size, count, slices);
+        if (h.magic == FAT_CIGAM) read_table<fat_arch>(fd, length, count, slices);
+        if (h.magic == FAT_CIGAM_64) read_table<fat_arch_64>(fd, length, count, slices);
     }
     close(fd);
 }

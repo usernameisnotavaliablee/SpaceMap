@@ -71,18 +71,76 @@ def terminal(command, root, env, actions, status=0):
         os.close(slave)
 
 
+def check_allocated(app, tmp):
+    env = dict(os.environ, TMPDIR=str(tmp), TERM="xterm-256color")
+    cache = tmp / "spacemap_cache.json"
+    root = tmp / "space"
+    vm = root / "vm"
+    vm.mkdir(parents=True)
+    image = vm / "disk.img"
+    with image.open("wb") as f:
+        f.truncate(20 * 1024**3)
+    (root / "movie.mov").write_bytes(b"x" * 262144)
+    (root / "small.txt").write_bytes(b"x")
+
+    def report(*args):
+        text = subprocess.check_output([app, *args], cwd=root, env=env, text=True, timeout=10)
+        return text, json.loads(cache.read_text())
+
+    logical, old = report("--apparent-size", "-t", "1")
+    assert old["size_mode"] == "apparent" and old["top_files"][0]["path"] == str(image)
+    assert "20.0 GB logical" in logical
+    # Neither the initial TUI nor -a may accept an old, untagged logical cache.
+    legacy = cache.read_bytes().replace(b'  "size_mode": "apparent",\n', b'')
+    assert b"size_mode" not in legacy
+    cache.write_bytes(legacy)
+    terminal([app, "-i"], root, env, [
+        (b"", "260 KB total"), (b"", "On disk"), (b"", "movie.mov"),
+        (b"t", "movie.mov"), (b"q", "\x1b[?1049l")])
+    disk, now = report("-a", "-t", "1")
+    assert now["size_mode"] == "allocated" and "260 KB on disk" in disk
+    assert now["total"]["size"] == 260 * 1024 and now["folders"][0]["size"] == 0
+    assert sum(t["size"] for t in now["file_types"]) == now["total"]["size"]
+    assert now["top_files"] == [{"path": str(root / "movie.mov"), "size": 262144}]
+    terminal([app, "-i", "--apparent-size"], root, env, [
+        (b"", "20.0 GB total"), (b"", "Logical"), (b"", "vm"), (b"q", "\x1b[?1049l")])
+    assert report("-a", "--apparent-size")[1]["total"] == old["total"]
+    assert report("-a")[1]["total"] == now["total"]
+    # Write into a hole without changing the logical length. The allocation
+    # (including any filesystem preallocation) must agree with stat and du.
+    with image.open("r+b") as f:
+        f.write(b"x" * 131072)
+    expected = image.stat().st_blocks * 512
+    assert 0 < expected < image.stat().st_size
+    _, changed = report()
+    assert changed["folders"][0]["size"] == expected
+    assert changed["total"]["size"] == int(subprocess.check_output(["du", "-sk", root]).split()[0]) * 1024
+    # Only paths sharing a device and inode count once in allocated mode.
+    other = root / "second"
+    other.mkdir()
+    os.link(image, other / "same-disk.img")
+    for workers in (1, 4):
+        _, linked = report("-w", str(workers), "-t", "5")
+        assert linked["total"]["size"] == changed["total"]["size"]
+        assert sum(row["size"] for row in linked["folders"]) == expected
+        assert next(row["name"] for row in linked["folders"] if row["size"]) == "second"
+        assert sum(row["size"] for row in linked["file_types"]) == linked["total"]["size"]
+        assert str(other / "same-disk.img") in [f["path"] for f in linked["top_files"]]
+        assert len(linked["top_files"]) == 3
+    assert report("--apparent-size")[1]["total"]["size"] == old["total"]["size"] + image.stat().st_size
+
+
 def check(app, tmp):
     env = dict(os.environ, TMPDIR=str(tmp), TERM="xterm-256color")
     root = tmp / '目录 "空格" ]'
     cache = tmp / "spacemap_cache.json"
     mib = 1024 * 1024
     sizes = {"大目录/video.MOV": 12*mib, "归档/子目录/a.zip": 7*mib,
-             ".git/index": 83, "小目录/notes.txt": 41, "root.py": 111}
+             ".git/index": 4096, "小目录/notes.txt": 8192, "root.py": 16384}
     for name, size in sizes.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as f:
-            f.truncate(size)
+        path.write_bytes(b"x" * size)
     (root / "空目录").mkdir()
     (root / "归档/loop").symlink_to(root)
     (root / "link").symlink_to("root.py")
@@ -164,13 +222,13 @@ def check(app, tmp):
     payload.write_bytes(b"x" * 250)
     (tree / "two").mkdir()
     (tree / "two" / "keep.txt").write_bytes(b"x" * 110)
-    run(tree)
+    run("--apparent-size", tree)
     payload.write_bytes(b"x" * 30)
     def change_leaf():
         payload.rename(leaf / "new.txt")
         (leaf / "new.txt").write_bytes(b"x" * 146)
         return b"r"
-    terminal([app, "-i"], tree, env, [
+    terminal([app, "-i", "--apparent-size"], tree, env, [
         (b"", "360 B total"), (b" ", "Select a file"), (b"R", "140 B total"),
         (b"\r", "leaf"), (b"\r", "old.txt"), (b"", "Space: Preview"),
         (b"\x7f", "leaf"), (change_leaf, "146 B total"),
@@ -181,7 +239,7 @@ def check(app, tmp):
     def rename_and_refresh(src, dest):
         src.rename(dest)
         return b"r"
-    failed = terminal([app, "-i", leaf.parent], tree, env, [
+    failed = terminal([app, "-i", "--apparent-size", leaf.parent], tree, env, [
         (b"", "146 B total"), (b"", "leaf"),
         (lambda: rename_and_refresh(leaf.parent, moved), "Read failed"),
         (b"t", "Read failed"), (b"t", "Distribution"),
@@ -200,7 +258,7 @@ def check(app, tmp):
                 return b"r"
             terminal([app, "-i"], tree, env, [
                 (b"", "Partial"), (b"", "denied"), (b"", "Read error"),
-                (allow, "379 B total"), (b"q", "\x1b[?1049l")])
+                (allow, "12.0 KB total"), (b"q", "\x1b[?1049l")])
         finally:
             denied.chmod(0o700)
     for directory, keys in [(root, []), (root, [(b"t", "video.MOV")]),
@@ -219,22 +277,22 @@ def check(app, tmp):
     long_name = "很长的文件名" * 8 + ".tar.gz"
     (mixed / long_name).write_bytes(b"x" * 40)
     (mixed / "link").symlink_to(child)
-    equal = terminal([app, "-i"], mixed, env, [(b"", "A: All"), (b"q", "\x1b[?1049l")])
+    equal = terminal([app, "-i", "--apparent-size"], mixed, env, [(b"", "A: All"), (b"q", "\x1b[?1049l")])
     assert b"B.iso" not in equal and b"200 B total" in equal
     (mixed / "LICENSE").write_bytes(b"x")
-    terminal([app, "-i", "-t", "1"], mixed, env, [
+    terminal([app, "-i", "--apparent-size", "-t", "1"], mixed, env, [
         (b"", "3 files"), (b"", "201 B total"), (b"", "A.app/"),
         (b"", "B.iso"), (b"", ".tar.gz"), (b"", "LICENSE"),
         (b"\r", "inner.db"), (b"\x7f", "A.app/"),
         (b"\x1b[B\rs", "B.iso"), (b"q", "\x1b[?1049l")])
-    terminal([app, "-i"], child, env, [
+    terminal([app, "-i", "--apparent-size"], child, env, [
         (b"", "inner.db"), (b"\r\x7f", "A.app/"), (b"q", "\x1b[?1049l")])
     # Jump beyond the viewport, clamp at either end, and resume single steps.
     jumps = tmp / "jumps"
     for i in range(23):
         directory = jumps / f"item{i:02}"
         directory.mkdir(parents=True)
-        (directory / f"file{i:02}").write_bytes(b"x" * (100 - i))
+        (directory / f"file{i:02}").write_bytes(b"x" * ((100 - i) * 4096))
     terminal([app, "-i"], jumps, env, [
         (b"", "R: Refresh"), (SHIFT_DOWN * 5 + b"\r", "file22"),
         (b"\x7f", "R: Refresh"), (SHIFT_DOWN + b"\x1bOB\r", "file06"),
@@ -242,9 +300,9 @@ def check(app, tmp):
         (b"q", "\x1b[?1049l")])
     files = tmp / "mixed-jump"
     (files / "folder").mkdir(parents=True)
-    (files / "folder/content").write_bytes(b"x" * 10)
+    (files / "folder/content").write_bytes(b"x" * (10 * 4096))
     for i in range(7):
-        (files / f"f{i}").write_bytes(b"x" * (15 - i))
+        (files / f"f{i}").write_bytes(b"x" * ((15 - i) * 4096))
     mixed_steps = terminal([app, "-i", "--no-color"], files, env, [
         (b"", "R: Refresh"), (SHIFT_DOWN + SHIFT_DOWN + SHIFT_UP + SHIFT_UP + b"q", "\x1b[?1049l")])
     assert selected_names(mixed_steps)[-4:] == ["f5", "f6", "f2", "f0"]
@@ -273,7 +331,7 @@ def check(app, tmp):
     (binaries / "main").write_bytes(universal(False))
     (binaries / "second").write_bytes(universal(True))
     (binaries / "truncated").write_bytes(universal(True)[:-1])
-    screen = terminal([app, "-i"], packages, env, [
+    screen = terminal([app, "-i", "--apparent-size"], packages, env, [
         (b"", "B: App details"), (b"b", "App breakdown"), (b"", "Universal (2)"),
         (b"", "arm64"), (b"", "266 B"), (b"", "x86_64"), (b"", "640 B"),
         (b"\x7f", "B: App details"), (b"B", "App breakdown"), (b"b", "B: App details"),
@@ -285,7 +343,7 @@ def check(app, tmp):
         assert re.search(label + r"\s*│\s*" + amount, plain)
     assert "3.07 KB total" in plain
     # Skip the Universal heading in both directions.
-    details = terminal([app, "-i", "--no-color"], packages, env, [
+    details = terminal([app, "-i", "--no-color", "--apparent-size"], packages, env, [
         (b"", "B: App details"), (b"b", "x86_64"),
         (b"\x1b[B" + SHIFT_DOWN + SHIFT_UP + b"q", "\x1b[?1049l")])
     assert selected_names(details)[-3:] == ["Localizations", "arm64", "Localizations"]
@@ -304,7 +362,7 @@ def check(app, tmp):
             (b"", "Resources"), (b"q", "\x1b[?1049l")])
         assert b"Partial" not in output
 
-    check_bundle_total("100 B total")
+    check_bundle_total("4.00 KB total")
     fd = os.open(resources, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for _ in range(9):
@@ -317,7 +375,7 @@ def check(app, tmp):
             f.write(b"x" * 800)
     finally:
         os.close(fd)
-    check_bundle_total("900 B total")
+    check_bundle_total("8.00 KB total")
 
     framework = base / "Frameworks/Widgets.framework/Versions/A/Widgets"
     framework.parent.mkdir(parents=True)
@@ -367,7 +425,7 @@ def check_browser(app, tmp):
     for name in ("B", "C"):
         (root / name).mkdir(parents=True)
         (root / name / (name + ".txt")).write_bytes(b"x")
-    (root / "Audio.mov").write_bytes(b"x" * 200)
+    (root / "Audio.mov").write_bytes(b"x" * 16384)
     gate = tmp / "hold-scan"
     gate.touch()
     terminal([app, "-i"], root, env, [
@@ -386,7 +444,7 @@ def check_browser(app, tmp):
     (root / "D").mkdir()
     for name in ("B", "D"):
         with (root / name / "big").open("wb") as f:
-            f.truncate(6 * 1024 * 1024)
+            f.write(b"x" * (6 * 1024 * 1024))
     gate.touch()
     terminal([app, "-i", "-s", "name"], root, env, [
         (b"", "Scanning ["), (b"\x1b[B", "C "), (finish_scan, "R: Refresh"),
@@ -408,7 +466,7 @@ def check_browser(app, tmp):
     jumps = tmp / "top-jumps"
     jumps.mkdir()
     for i in range(22):
-        (jumps / f"file{i:02}").write_bytes(b"x" * (100 - i))
+        (jumps / f"file{i:02}").write_bytes(b"x" * ((100 - i) * 4096))
     terminal([app, "-i"], jumps, env, [
         (b"", "R: Refresh"), (b"t", "Path"), (b"", "file00"),
         (SHIFT_DOWN * 4 + b"o", f"REQUEST -R {jumps}/file19"),
@@ -418,7 +476,7 @@ def check_browser(app, tmp):
     child = targets / "folder"
     child.mkdir()
     def rescan_file():
-        (child / "new").write_bytes(b"x" * 100)
+        (child / "new").write_bytes(b"x" * 16384)
         gate.touch()
         return b"r"
     terminal([app, "-i"], targets, env, [
@@ -430,20 +488,20 @@ def check_browser(app, tmp):
     # and entering it again should pick up the live file's new size.
     for folder, size in [("now", 300), ("recent", 100), ("older", 80)]:
         (tmp / folder).mkdir()
-        (tmp / folder / "clip").write_bytes(b"x" * size)
+        (tmp / folder / "clip").write_bytes(b"x" * (size * 4096))
     left, right = b"\x1b[D", b"\x1b[C"
     def change_live():
-        (tmp / "now/clip").write_bytes(b"x" * 500)
+        (tmp / "now/clip").write_bytes(b"x" * (500 * 4096))
         (tmp / "hold-history").touch()
         return left
     terminal([app, "-i"], tmp / "now", env, [
-        (b"", "← History"), (left, "+200 B"), (left, "+220 B"), (right, "+200 B"),
-        (change_live, "Loading..."), (right, "+200 B"),
-        (b"\x7f", "← History"), (left, "+400 B"), (b"q", "\x1b[?1049l")])
+        (b"", "← History"), (left, "+800 KB"), (left, "+880 KB"), (right, "+800 KB"),
+        (change_live, "Loading..."), (right, "+800 KB"),
+        (b"\x7f", "← History"), (left, "+1.56 MB"), (b"q", "\x1b[?1049l")])
     for i in range(7):
         directory = tmp / "now" / f"delta{i}"
         directory.mkdir()
-        (directory / "new").write_bytes(b"x" * (20 - i))
+        (directory / "new").write_bytes(b"x" * ((20 - i) * 4096))
     history = terminal([app, "-i", "--no-color"], tmp / "now", env, [
         (b"", "← History"), (left, "recent → now"), (SHIFT_DOWN + SHIFT_UP + b"q", "\x1b[?1049l")])
     assert selected_names(history)[-2:] == ["delta4/", "[Files here]"]
@@ -451,6 +509,7 @@ def check_browser(app, tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=".") as directory:
+        check_allocated(Path(sys.argv[1]).resolve(), Path(directory).resolve())
         check(Path(sys.argv[1]).resolve(), Path(directory).resolve())
         if len(sys.argv) > 2:
             check_browser(Path(sys.argv[2]).resolve(), Path(directory).resolve())

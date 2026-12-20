@@ -226,7 +226,7 @@ static void save_cache(const std::wstring& cache_path, const std::wstring& targe
                        unsigned long long total_files, unsigned long long total_dirs,
                        unsigned long long total_skipped, unsigned long long total_errors,
                        const std::vector<FileTypeStats>& file_types,
-                       const std::vector<FileInfo>& top_files, double elapsed) {
+                       const std::vector<FileInfo>& top_files, double elapsed, bool apparent_size) {
     std::string path_utf8 = ws2s(cache_path);
 #ifdef __APPLE__
     if (path_utf8.empty()) return;
@@ -242,6 +242,9 @@ static void save_cache(const std::wstring& cache_path, const std::wstring& targe
     if (!f.is_open()) return;
 #endif
     f << "{\n";
+#ifdef __APPLE__
+    f << "  \"size_mode\": \"" << (apparent_size ? "apparent" : "allocated") << "\",\n";
+#endif
     f << "  \"path\": \"" << escape_json(ws2s(target)) << "\",\n";
     f << "  \"scan_time_seconds\": " << elapsed << ",\n";
     f << "  \"total\": {\"size\": " << total_size << ", \"files\": " << total_files
@@ -284,7 +287,7 @@ bool load_cache(const std::wstring& cache_path,
                        unsigned long long& total_files, unsigned long long& total_dirs,
                        unsigned long long& total_skipped, unsigned long long& total_errors,
                        std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
-                       double& elapsed, std::wstring& cached_path) try {
+                       double& elapsed, std::wstring& cached_path, bool apparent_size) try {
     std::string path_utf8 = ws2s(cache_path);
     std::ifstream f(path_utf8.c_str());
     if (!f.is_open()) return false;
@@ -295,6 +298,11 @@ bool load_cache(const std::wstring& cache_path,
 
     if (content.size() < 2 || content.compare(content.size() - 2, 2, "}\n") != 0)
         return false;
+#ifdef __APPLE__
+    // Discard older, untagged snapshots and never mix the two byte counts.
+    if (content.find(apparent_size ? "\"size_mode\": \"apparent\"" : "\"size_mode\": \"allocated\"")
+        == std::string::npos) return false;
+#endif
     // Extract path (UTF-8 to wstring)
     size_t pos = content.find("\"path\": \"");
     if (pos == std::string::npos) return false;
@@ -507,6 +515,10 @@ CliOptions parse_args(int argc, wchar_t* argv[]) {
             opts.interactive = true;
         } else if (arg == L"--no-color") {
             opts.no_color = true;
+#ifdef __APPLE__
+        } else if (arg == L"--apparent-size") {
+            opts.apparent_size = true;
+#endif
         } else if (arg == L"-v" || arg == L"--verbose") {
             opts.verbose = true;
         } else if (arg == L"-a" || arg == L"--all") {
@@ -631,7 +643,7 @@ int main(int argc, char* argv[]) {
         if (is_cache_valid(cache_path, 180)) { // 3 minutes
             std::wstring cached_path;
             if (load_cache(cache_path, folders, total_size, total_files, total_dirs,
-                          total_skipped, total_errors, file_types, top_files, elapsed, cached_path)
+                          total_skipped, total_errors, file_types, top_files, elapsed, cached_path, opts.apparent_size)
                 && cached_path == target_display
                 && (!opts.verbose || (total_skipped == 0 && total_errors == 0))
                 && top_files.size() >= std::min<unsigned long long>(opts.top_n, total_files)) {
@@ -740,7 +752,8 @@ int main(int argc, char* argv[]) {
     }
 
 #else
-    ScanResult root_files = get_dir_size(target_scan, opts.top_n, &folders);
+    ScanScope scope(opts.apparent_size);
+    ScanResult root_files = get_dir_size(scope, target_scan, opts.top_n, &folders);
 #endif
     if (g_interrupted.load()) return 130;
     int total_count = (int)folders.size();
@@ -783,7 +796,12 @@ int main(int argc, char* argv[]) {
                 auto& entry = folders[i];
                 ScanStats before = result.stats;
                 try {
-                    accumulate_dir_size(result, join_path(target_scan, entry.name.c_str()), opts.top_n);
+                    auto path = join_path(target_scan, entry.name.c_str());
+#ifdef __APPLE__
+                    accumulate_dir_size(result, path, opts.top_n, scope, entry);
+#else
+                    accumulate_dir_size(result, path, opts.top_n);
+#endif
                 } catch (...) {
                     ++result.stats.errors;
                 }
@@ -830,6 +848,9 @@ int main(int argc, char* argv[]) {
     }
     if (g_interrupted.load()) return 130;
 
+#ifdef __APPLE__
+    if (!scope.links.empty()) results.push_back(scope.finish(opts.top_n));
+#endif
     auto t_end = std::chrono::steady_clock::now();
     elapsed = std::chrono::duration<double>(t_end - t_start).count();
 
@@ -871,7 +892,7 @@ int main(int argc, char* argv[]) {
         std::wstring cache_path = get_cache_path();
         save_cache(cache_path, target_display, folders, total_size,
                    total_files, total_dirs, total_skipped, total_errors,
-                   file_types, top_files, elapsed);
+                   file_types, top_files, elapsed, opts.apparent_size);
     }
 
     // Output
@@ -890,7 +911,7 @@ int main(int argc, char* argv[]) {
     print_text_report(*out, target_display, folders, total_size,
                       total_files, total_dirs, total_skipped, total_errors,
                       file_types, top_files, elapsed, ansi,
-                      opts.verbose, opts.show_all, all_skipped_dirs, all_error_dirs);
+                      opts.verbose, opts.show_all, all_skipped_dirs, all_error_dirs, opts.apparent_size);
 
     if (file_stream.is_open()) {
         file_stream.close(); // A buffered write can fail only when closing.

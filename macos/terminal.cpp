@@ -218,7 +218,7 @@ std::wstring breadcrumb(const std::wstring& path) {
     return text;
 }
 
-void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries) {
+void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries, bool apparent) {
     std::wstring file = get_cache_path();
     if (!is_cache_valid(file, 86400)) return;
     std::vector<DirEntry> cached;
@@ -228,7 +228,7 @@ void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries) {
     double elapsed;
     std::wstring root;
     if (!load_cache(file, cached, totals.size, totals.files, totals.dirs,
-                    totals.skipped, totals.errors, types, top, elapsed, root) ||
+                    totals.skipped, totals.errors, types, top, elapsed, root, apparent) ||
         root != path || totals.errors) return; // The cache lacks per-folder error flags.
     std::unordered_map<std::wstring, const DirEntry*> sizes;
     for (const auto& e : cached) sizes.emplace(e.name, &e);
@@ -249,35 +249,45 @@ struct Scan {
     std::vector<FileInfo> top;
     std::vector<Snapshot> history;
 
-    void list(const std::wstring& path, int workers, bool initial) {
-        auto direct = get_dir_size(path, 0, &entries, &cancel, &direct_files).stats;
+    void list(const std::wstring& path, int workers, bool initial, bool apparent) {
+        ScanScope scope(apparent);
+        auto direct = get_dir_size(scope, path, 0, &entries, &cancel, &direct_files).stats;
         direct_size = direct.size;
         read_error = direct.errors != 0;
         if (cancel || g_interrupted) return;
-        if (initial) restore_sizes(path, entries);
+        if (initial) restore_sizes(path, entries, apparent);
         history = local_snapshots(path);
         int cached = 0;
-        for (const auto& e : entries) if (e.dirs > 0) ++cached;
+        size_t last = 0;
+        for (size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].dirs > 0) ++cached;
+            else last = i;
+        }
         completed = cached;
         int count = worker_count_for((int)entries.size() - cached, workers);
         if (!count) return;
         std::atomic<size_t> next(0);
         auto* cursor = &next;
+        auto* shared = &scope;
         dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t) {
             while (!cancel && !g_interrupted) {
                 size_t i = cursor->fetch_add(1);
                 if (i >= entries.size()) break;
                 DirEntry& e = entries[i];
                 if (e.dirs > 0) continue;
-                auto stats = get_dir_size(join_path(path, e.name.c_str()), 0, nullptr, &cancel).stats;
+                auto stats = get_dir_size(*shared, join_path(path, e.name.c_str()), 0,
+                                          nullptr, &cancel, nullptr, &e).stats;
                 if (cancel || g_interrupted) break;
                 e.size = stats.size;
                 e.partial = stats.errors != 0;
                 e.files = stats.files;
                 e.dirs = stats.dirs;
-                ++completed;
+                if (i != last) ++completed;
             }
         });
+        if (cancel || g_interrupted) return;
+        scope.finish();
+        ++completed; // Publish the final sorted view only after hard-link attribution.
     }
 
     bool done() const {
@@ -306,6 +316,7 @@ struct Browser {
     explicit Browser(const CliOptions& options)
         : opts(options), by_size(opts.sort_mode != "name"), show_all(opts.show_all) {
         frame.color = opts.ansi_available;
+        frame.apparent_size = opts.apparent_size;
         if (frame.color) {
             frame.background = background_hint();
             // iTerm2's default background is palette index -2. Other terminals
@@ -374,8 +385,9 @@ struct Browser {
         current = job;
         std::wstring root = path;
         int workers = opts.workers;
+        bool apparent = opts.apparent_size;
         dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            job->list(root, workers, initial);
+            job->list(root, workers, initial, apparent);
         });
     }
 
@@ -384,9 +396,11 @@ struct Browser {
         top = job;
         top_selected = top_scroll = 0;
         int n = opts.top_n > 0 ? opts.top_n : 20;
+        bool apparent = opts.apparent_size;
         std::wstring root = path;
         dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            auto result = get_dir_size(root, n, nullptr, &job->cancel);
+            ScanScope scope(apparent);
+            auto result = get_dir_size(scope, root, n, nullptr, &job->cancel);
             job->read_error = result.stats.errors != 0;
             job->top = std::move(result.top_files);
             job->completed = 0;
@@ -397,6 +411,7 @@ struct Browser {
         if (visible.empty() || visible[selected].is_file || !app_name(visible[selected].name))
             return notify(L"Select an .app folder");
         auto job = std::make_shared<Detail>();
+        job->apparent_size = opts.apparent_size;
         job->path = join_path(path, visible[selected].name.c_str());
         detail = job;
         detail_index = detail_scroll = 0;
@@ -415,6 +430,7 @@ struct Browser {
         }
         if (detail) detail->cancel = true;
         auto job = std::make_shared<Detail>();
+        job->apparent_size = opts.apparent_size;
         job->path = path;
         job->history = index;
         job->live = detail ? detail->live : std::make_shared<HistoryBaseline>();

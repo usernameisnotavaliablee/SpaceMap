@@ -153,6 +153,9 @@ void print_help(std::ostream& out) {
         << "    -t, --top N          Show top N largest files (default: 0, disabled)\n"
         << "    -s, --sort MODE      Sort by: size, name (default: size)\n"
         << "    -o, --output FILE    Write results to file\n"
+#ifdef __APPLE__
+        << "        --apparent-size  Show logical file lengths instead of allocated disk space\n"
+#endif
         << "    -i, --interactive    Enter interactive TUI mode\n"
         << "    -a, --all            Show all folders (cached, 3min TTL)\n"
         << "    -v, --verbose        Show skipped/error directories\n"
@@ -205,7 +208,7 @@ void print_text_report(
     bool verbose,
     bool show_all,
     const std::vector<std::wstring>& skipped_dirs,
-    const std::vector<std::wstring>& error_dirs) {
+    const std::vector<std::wstring>& error_dirs, bool apparent_size) {
 
     const bool light = ansi && background_hint() == Background::Light;
     int console_w = console_width(120);
@@ -256,6 +259,9 @@ void print_text_report(
     // Stats line
     out << "  " << folders.size() << " folders  |  "
         << "total " << fmt_size(total_size)
+#ifdef __APPLE__
+        << (apparent_size ? " logical" : " on disk")
+#endif
         << "  |  files " << total_files
         << "  |  dirs " << total_dirs << "\n";
     if (total_skipped || total_errors) {

@@ -19,6 +19,7 @@ struct HistoryBaseline {
 
 // Written by one background job. The UI reads the result only after ready.
 struct Detail {
+    bool apparent_size = false;
     std::atomic<bool> cancel{false}, ready{false};
     std::wstring path, summary;
     std::vector<DirEntry> rows;

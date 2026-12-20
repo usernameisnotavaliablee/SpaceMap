@@ -7,13 +7,13 @@
 #include <spawn.h>
 #include <unistd.h>
 
-static ScanResult controlled_scan(const std::wstring& path, int n,
+static ScanResult controlled_scan(ScanScope& scope, const std::wstring& path, int n,
                                   std::vector<DirEntry>* children,
                                   const std::atomic<bool>* cancel,
-                                  std::vector<DirEntry>* files = nullptr) {
+                                  std::vector<DirEntry>* files = nullptr, DirEntry* owner = nullptr) {
     if (!children && !n)
         while (!*cancel && !access("../hold-scan", F_OK)) usleep(1000);
-    return get_dir_size(path, n, children, cancel, files);
+    return get_dir_size(scope, path, n, children, cancel, files, owner);
 }
 
 // Keep the child alive across several keystrokes, without opening any windows.

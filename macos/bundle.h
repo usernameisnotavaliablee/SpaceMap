@@ -15,6 +15,7 @@ struct Bundle {
     std::string framework;
 
     void enter(const std::string& relative);
-    void file(int parent, const char* name, long long size, uint32_t mode, uint32_t flags);
+    void file(int parent, const char* name, long long size, long long length,
+              uint32_t mode, uint32_t flags);
     void finish(Detail& result) const;
 };

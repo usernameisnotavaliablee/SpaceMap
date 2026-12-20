@@ -6,6 +6,9 @@
 #include <vector>
 #include <mutex>
 #include <atomic>
+#ifdef __APPLE__
+#include <sys/types.h>
+#endif
 
 // Global interrupt flag (set by Ctrl+C handler)
 extern std::atomic<bool> g_interrupted;
@@ -23,9 +26,9 @@ int display_width(const std::wstring& text);
 std::wstring display_text(std::wstring text);
 std::wstring fit_columns(const std::wstring& text, int columns, bool keep_end = false);
 int worker_count_for(int total_count, int requested_workers);
-void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n);
 
 #ifdef _WIN32
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n);
 std::wstring search_pattern(const std::wstring& dir);
 std::wstring to_extended_path(const std::wstring& path);
 HANDLE find_first_fast(const std::wstring& pattern, WIN32_FIND_DATAW* fd);
@@ -33,11 +36,29 @@ inline BOOL WINAPI console_ctrl_handler(DWORD) { g_interrupted.store(true); retu
 ScanResult get_dir_size(const std::wstring& root, int top_n);
 #else
 std::wstring utf8_to_wstring(const std::string& s);
+// Shared by the workers of a single traversal, never across refreshes or snapshots.
+struct ScanScope {
+    explicit ScanScope(bool apparent) : apparent(apparent) {}
+    const bool apparent;
+    // Direct files are visited first. Cross-subtree hard links are attributed
+    // after the parallel walk, independent of which worker ran first.
+    struct Link {
+        DirEntry* owner = nullptr;
+        long long size = 0;
+        std::string path;
+    };
+    std::mutex mutex;
+    std::unordered_map<dev_t, std::unordered_map<ino_t, Link>> links;
+    ScanResult finish(int top_n = 0);
+};
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n,
+                         ScanScope& scope, DirEntry& owner);
 // Supplying children lists just this level. Otherwise scan the whole subtree.
-ScanResult get_dir_size(const std::wstring& root, int top_n,
+ScanResult get_dir_size(ScanScope& scope, const std::wstring& root, int top_n,
                         std::vector<DirEntry>* children = nullptr,
                         const std::atomic<bool>* cancel = nullptr,
-                        std::vector<DirEntry>* direct_files = nullptr);
+                        std::vector<DirEntry>* direct_files = nullptr,
+                        DirEntry* owner = nullptr);
 #endif
 
 // Progress tracking (shared state)
@@ -67,6 +88,6 @@ bool load_cache(const std::wstring& cache_path,
                 unsigned long long& total_files, unsigned long long& total_dirs,
                 unsigned long long& total_skipped, unsigned long long& total_errors,
                 std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
-                double& elapsed, std::wstring& cached_path);
+                double& elapsed, std::wstring& cached_path, bool apparent_size = false);
 
 #endif

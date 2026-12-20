@@ -20,6 +20,7 @@ struct CliOptions {
     bool verbose;
     bool show_all;
     bool ansi_available;
+    bool apparent_size = false;
     std::string output_file;
     std::wstring target_path;
 

@@ -681,6 +681,9 @@ void tui_render_vt(TuiState& state, int w, int h,
             stat(std::to_wstring(state.file_count) + (state.file_count == 1 ? L" file" : L" files"));
 #endif
         if (show_total) stat(total_str + L" total");
+#ifdef __APPLE__
+        if (show_total) stat(state.apparent_size ? L"Logical" : L"On disk");
+#endif
         if (is_scanning && total_dirs > 0) {
             int pct = (int)(scanned_count * 100LL / total_dirs);
             stat(std::to_wstring(scanned_count) + L"/" + std::to_wstring(total_dirs) +
@@ -849,7 +852,7 @@ void tui_render_vt(TuiState& state, int w, int h,
         bool is_sel = (idx == selected_index);
 #ifdef __APPLE__
         if (state.detail && idx == state.detail->slices) {
-            line += colors.border + L"│ " + colors.stat + column(e.name + L"  ·  included above", w - 4, false);
+            line += colors.border + L"│ " + colors.stat + column(e.name + L"  ·  logical slice sizes", w - 4, false);
             line += rst + colors.border + L" │";
             cur_lines.push_back(line);
             continue;

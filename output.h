@@ -33,6 +33,6 @@ void print_text_report(
     bool verbose,
     bool show_all,
     const std::vector<std::wstring>& skipped_dirs,
-    const std::vector<std::wstring>& error_dirs);
+    const std::vector<std::wstring>& error_dirs, bool apparent_size);
 
 #endif

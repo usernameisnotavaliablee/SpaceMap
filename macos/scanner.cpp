@@ -102,6 +102,8 @@ bool smaller_first(const FileInfo& a, const FileInfo& b) { return a.size > b.siz
 
 struct Scan {
     ScanResult& result;
+    ScanScope& scope;
+    DirEntry* owner = nullptr;
     int top_n;
     std::vector<DirEntry>* children;
     std::vector<DirEntry>* direct_files = nullptr;
@@ -110,8 +112,8 @@ struct Scan {
     std::vector<std::string> stack;
     std::string base;
 
-    Scan(ScanResult& out, int n, std::vector<DirEntry>* dirs, const std::atomic<bool>* stop)
-        : result(out), top_n(n), children(dirs), cancel(stop) {}
+    Scan(ScanResult& out, ScanScope& scope, int n, std::vector<DirEntry>* dirs, const std::atomic<bool>* stop)
+        : result(out), scope(scope), top_n(n), children(dirs), cancel(stop) {}
 
     bool stopped() const {
         return g_interrupted.load(std::memory_order_relaxed) ||
@@ -139,10 +141,9 @@ struct Scan {
         }
     }
 
-    void file(int fd, const char* name, off_t size, uint32_t mode, uint32_t flags) {
+    void account(const char* name, off_t size) {
         ++result.stats.files;
         result.stats.size += size;
-        if (bundle) return bundle->file(fd, name, size, mode, flags);
         // Only the current TUI level needs individual file names.
         if (direct_files) {
             direct_files->emplace_back();
@@ -172,8 +173,23 @@ struct Scan {
     void stat_entry(int fd, const char* name) {
         struct stat st;
         if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) log(true, name);
-        else if (S_ISREG(st.st_mode)) file(fd, name, st.st_size, st.st_mode, st.st_flags);
-        else if (S_ISDIR(st.st_mode)) {
+        else if (S_ISREG(st.st_mode)) {
+            if (!scope.apparent && st.st_nlink > 1) {
+                std::lock_guard<std::mutex> lock(scope.mutex);
+                auto inserted = scope.links[st.st_dev].emplace(st.st_ino, ScanScope::Link{});
+                auto& link = inserted.first->second;
+                if (!inserted.second && (!owner || !link.owner || link.owner->name <= owner->name)) return;
+                if (owner) {
+                    link.owner = owner;
+                    link.size = st.st_blocks * 512LL;
+                    if (!cancel) link.path = top_n ? base + name : name;
+                    return;
+                }
+            }
+            off_t size = scope.apparent ? st.st_size : st.st_blocks * 512LL;
+            account(name, size);
+            if (bundle) bundle->file(fd, name, size, st.st_size, st.st_mode, st.st_flags);
+        } else if (S_ISDIR(st.st_mode)) {
             struct stat parent;
             if (fstat(fd, &parent) != 0) log(true, name);
             else if (parent.st_dev != st.st_dev) log(false, name);
@@ -218,7 +234,10 @@ struct Scan {
         const uint32_t extra = bundle ? ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS : 0;
         attrs.commonattr |= extra;
         attrs.dirattr = ATTR_DIR_MOUNTSTATUS;
-        attrs.fileattr = ATTR_FILE_DATALENGTH;
+        // ALLOCSIZE covers all forks. Only bundle inspection also needs
+        // the logical data length for validating offsets within binaries.
+        attrs.fileattr = scope.apparent ? ATTR_FILE_DATALENGTH : ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
+        if (bundle) attrs.fileattr |= ATTR_FILE_DATALENGTH;
         alignas(8) char buffer[32768];
         bool first = true;
         while (!stopped()) {
@@ -248,16 +267,32 @@ struct Scan {
                     if (flags & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) log(false, name);
                     else folder(name);
                 } else if (row.type == VREG) {
-                    if (!(row.returned.fileattr & ATTR_FILE_DATALENGTH) ||
+                    if ((row.returned.fileattr & attrs.fileattr) != attrs.fileattr ||
                         (row.returned.commonattr & extra) != extra) {
                         stat_entry(fd, name);
                         continue;
                     }
+                    if (!scope.apparent) {
+                        // Darwin packs the off_t immediately after the 4-byte link count.
+                        // Only multiply linked files need a device and inode lookup.
+                        uint32_t links;
+                        std::memcpy(&links, data, sizeof(links));
+                        if (links > 1) {
+                            stat_entry(fd, name);
+                            continue;
+                        }
+                        data += sizeof(links);
+                    }
                     off_t size;
                     std::memcpy(&size, data, sizeof(size));
-                    uint32_t access[2] = {};
-                    if (extra) std::memcpy(access, item + sizeof(row), sizeof(access));
-                    file(fd, name, size, access[0], access[1]);
+                    account(name, size);
+                    if (bundle) {
+                        uint32_t access[2];
+                        std::memcpy(access, item + sizeof(row), sizeof(access));
+                        off_t length = size;
+                        if (!scope.apparent) std::memcpy(&length, data + sizeof(size), sizeof(length));
+                        bundle->file(fd, name, size, length, access[0], access[1]);
+                    }
                 } else {
                     log(false, name);
                 }
@@ -288,7 +323,8 @@ void walk(Scan& scan, const std::wstring& root) {
 
 void inspect_app(Detail& result) {
     ScanResult out;
-    Scan scan(out, 0, nullptr, &result.cancel);
+    ScanScope scope(result.apparent_size);
+    Scan scan(out, scope, 0, nullptr, &result.cancel);
     Bundle bundle;
     scan.bundle = &bundle;
     walk(scan, result.path);
@@ -297,16 +333,39 @@ void inspect_app(Detail& result) {
     bundle.finish(result);
 }
 
-void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
-    Scan scan(result, top_n, nullptr, nullptr);
+ScanResult ScanScope::finish(int top_n) {
+    ScanResult result;
+    Scan scan(result, *this, top_n, nullptr, nullptr);
+    for (auto& volume : links) {
+        for (auto& item : volume.second) {
+            if (g_interrupted) return result;
+            const auto& link = item.second;
+            if (!link.owner || link.owner->size < 0) continue;
+            link.owner->size += link.size;
+            ++link.owner->files;
+            if (!link.path.empty()) {
+                size_t prefix = top_n ? link.path.rfind('/') + 1 : 0;
+                scan.base.assign(link.path, 0, prefix);
+                scan.account(link.path.c_str() + prefix, link.size);
+            }
+        }
+    }
+    return result;
+}
+
+void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n,
+                         ScanScope& scope, DirEntry& owner) {
+    Scan scan(result, scope, top_n, nullptr, nullptr);
+    scan.owner = &owner;
     walk(scan, root);
 }
 
-ScanResult get_dir_size(const std::wstring& root, int top_n,
+ScanResult get_dir_size(ScanScope& scope, const std::wstring& root, int top_n,
                         std::vector<DirEntry>* children, const std::atomic<bool>* cancel,
-                        std::vector<DirEntry>* direct_files) {
+                        std::vector<DirEntry>* direct_files, DirEntry* owner) {
     ScanResult result;
-    Scan scan(result, top_n, children, cancel);
+    Scan scan(result, scope, top_n, children, cancel);
+    scan.owner = owner;
     scan.direct_files = children ? direct_files : nullptr;
     walk(scan, root);
     std::sort_heap(result.top_files.begin(), result.top_files.end(), smaller_first);
