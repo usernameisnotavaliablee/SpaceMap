@@ -81,7 +81,7 @@ map -v -t 20 -o ../spacemap-report.txt
 | `-s size`, `-s name`, `--sort MODE` | Sort by descending size (default) or ascending name |
 | `-v`, `--verbose` | List skipped paths and read errors in the report, up to 1,000 paths per group |
 | `-w N`, `--workers N` | Set the number of scan workers. The default is automatic |
-| `-o FILE`, `--output FILE` | Write a plain text report. To export, run a separate command without `-i` |
+| `-o FILE`, `--output FILE` | Export plain text without `-i`. Open or write failures report an error and return a nonzero exit status |
 | `--no-color` | Disable colors while keeping the bars |
 | `-h`, `--help` | Show help |
 
@@ -113,7 +113,9 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 
 [Local Time Machine snapshots](https://support.apple.com/guide/mac-help/mh35933/mac) require APFS and automatic backups. SpaceMap uses only snapshots already mounted read-only from the same volume with a readable matching directory. Without one, the history control stays hidden. SpaceMap never creates or mounts snapshots or requests elevated privileges. After mounts change, press `R` in the directory view to check again.
 
-**When do files appear?** Once the current level finishes scanning, macOS compares the combined size of files at this level with the recursive size of all subdirectories. When the files outweigh the subdirectories, both appear in one sorted list. Directory names end in `/` and long filenames keep their suffixes. Folders containing only files show them directly. A tie keeps the directory view.
+**Incomplete sizes.** `Read failed` indicates an unreadable directory. `Partial` marks incomplete results. Affected folders stay visible with `Read error` for an unknown size or a trailing `+` for a lower bound. Press `R` after restoring access.
+
+**When do files appear?** Once the current level finishes scanning, macOS compares the combined size of files at this level with the recursive size of all subdirectories. When the files outweigh the subdirectories, both appear in one sorted list. Directory names end in `/` and long filenames keep their suffixes. Folders containing only files show them directly. A tie defaults to the directory view. After `R`, the selected file stays visible if it still exists, even if the proportions change.
 
 For example, a 60 MB `photo.jpg` next to a 40 MB `music/` gives you two interactive rows. The report’s folder table lists only `music/`, while the total still includes all 100 MB. Press `T` to search across levels regardless of the split.
 
@@ -152,17 +154,17 @@ Press `R` in the macOS browser to rescan the current directory and invalidate ca
 | --- | --- |
 | `map` | Scans again and replaces the last report snapshot when caching is available |
 | `map -a` | Can reuse a snapshot for the same path for three minutes. Scans again if the snapshot lacks the requested `-t N` or `-v` details |
-| `map -i` | On macOS, lists the starting directory again but may reuse sizes for matching subdirectories from a snapshot up to 24 hours old. Revisiting a folder can reuse results from the current session |
+| `map -i` | On macOS, lists the starting directory again but may reuse sizes for matching subdirectories from a snapshot up to 24 hours old if it recorded no read errors. Revisiting a folder can reuse results from the current session |
 
 On macOS the snapshot is `spacemap_cache.json` in the user’s private temporary directory. It can contain full paths. `-o` exports text. This version does not support `-j` or `--json`.
 
 ## Development and verification
 
 ```sh
-python3 tests/macos.py build/map
+cmake --build build --target check-macos --parallel
 ```
 
-Run from the project root. Temporary fixtures and a pseudo-terminal exercise working-directory selection, Unicode names, link cycles, caching, text export, mixed-list thresholds, refresh, app components, architecture slices, themes and terminal restoration. The tests leave the clipboard untouched and never open Finder or Quick Look. A successful run prints `macOS CLI, cache, TUI and launch checks passed`. Running SpaceMap does not require Python.
+Run from the project root after configuring CMake. Temporary files and a pseudo-terminal exercise scanning, export failures, permission changes, bundle sizes and rendering. A separate test build pauses scans and simulates rapid selection changes, Quick Look, Finder and Time Machine snapshots without opening windows or changing the clipboard. Only `map` is installed. It runs without Python.
 
 <details>
 <summary>Scanning, aggregation and rendering</summary>
