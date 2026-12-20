@@ -16,7 +16,7 @@ map -i
 map -t 10
 ```
 
-Open a terminal in the folder you want to inspect. `map` reports subfolder sizes and file types. `map -i` opens the interactive browser. `map -t 10` adds the ten largest files anywhere in the tree to the report.
+Open a terminal in the folder you want to inspect. On macOS, SpaceMap defaults to allocated disk space (`On disk`). `map` reports subfolder sizes and file types. `map -i` opens the interactive browser. `map -t 10` adds the ten largest files anywhere in the tree to the report.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/macos-dark.png">
@@ -82,6 +82,7 @@ map -v -t 20 -o ../spacemap-report.txt
 | `-v`, `--verbose` | List skipped paths and read errors in the report, up to 1,000 paths per group |
 | `-w N`, `--workers N` | Set the number of scan workers. The default is automatic |
 | `-o FILE`, `--output FILE` | Export plain text without `-i`. Open or write failures report an error and return a nonzero exit status |
+| `--apparent-size` | On macOS, use logical file lengths. Works with `-i`, `-t`, `-a` and `-o` |
 | `--no-color` | Disable colors while keeping the bars |
 | `-h`, `--help` | Show help |
 
@@ -108,7 +109,7 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 
 **What takes up space inside an app?** Run `map -i /Applications` on macOS, select an app and press `B`. The table breaks the bundle down into frameworks, resources, executables, localizations, plug-ins and other files. Nested `.lproj` folders count only toward localizations. Enter still browses the bundle like any other folder.
 
-`Universal (N)` means SpaceMap found N universal binaries. The `arm64` and `x86_64` rows sum the Apple silicon and Intel slices respectively. These bytes are already included in the component totals. Only `B` reads candidate binary headers, skipping offline placeholders for architecture counts. SpaceMap never launches or modifies the app.
+`Universal (N)` means SpaceMap found N universal binaries. The `arm64` and `x86_64` rows show logical slice lengths for Apple silicon and Intel. They are for comparison only and do not contribute additional bytes to totals. Only `B` reads candidate binary headers, skipping offline placeholders for architecture counts. SpaceMap never launches or modifies the app.
 
 **What changed?** When `← History` appears, press `←` to start with the latest snapshot. The table shows only changes in size. `[Files here]` groups files directly in this folder. `Size` comes from a fresh scan when you enter the comparison. `Change` subtracts the selected snapshot from that size, so `+2.00 GB` means the folder grew by 2 GiB. Moving between snapshots keeps the same baseline. Press Backspace or move right past the latest snapshot to return. `Partial` flags incomplete results. The comparison omits subtrees with read errors.
 
@@ -131,14 +132,14 @@ For example, a 60 MB `photo.jpg` next to a 40 MB `music/` gives you two interact
 | Field | Meaning |
 | --- | --- |
 | `folders` / `dirs` | `folders` counts immediate subdirectories included in the scan, even folded ones. In macOS reports `dirs` counts directories recursively, including the scan root |
-| `total` / `files` | Logical size and number of files counted, including files at the root and files in folded directories |
+| `total` / `files` | Size and number of files counted, including files at the root and in folded directories. macOS defaults to allocated bytes. Windows uses logical sizes |
 | `Bar` / `%` | The longest bar represents the largest entry in that group. Percentages use the entire scan total, so a full bar might represent only 40% |
 | `File Types` / `Other` | Files are grouped by their final extension. On macOS, missing and unrecognized extensions count as `Other`. Try `map -t 20` to identify large files |
 | `skipped` / `errors` | Entries skipped by design and failed reads, respectively. Errors can leave totals incomplete. Use `map -v` to see the paths |
 
-**File size and disk usage.** SpaceMap uses powers of 1,024 for KB, MB and GB. A sparse disk image can have a logical size far larger than its allocated disk space. macOS counts each path, so multiple hard links to the same file can contribute more than once. The total does not predict how much space deletion would free.
+**Why does a virtual disk have two sizes?** Two sparse disk images with a capacity of 20 GiB each might occupy just 2.51 GiB together. In that case `map` shows `2.51 GB on disk` and `map --apparent-size` shows `40.0 GB logical`. KB, MB and GB use powers of 1,024. Sorting, bars, file types, mixed lists, top files and snapshot comparisons use the selected measure.
 
-In a local test, we created a 1 GiB sparse file named `example.qcow2` without writing any data. `map -t 1` reported `1.00 GB` and `du -k ./example.qcow2` reported `0`. To check the allocated size of one file in KiB, run `du -k` on that file.
+Compare with `du -sk .` in KiB, keeping the exclusions below in mind. By default, hard links count once per scan. Direct files take priority, then the first immediate subdirectory in name order. `--apparent-size` counts each path. [APFS clones](https://developer.apple.com/documentation/foundation/about-apple-file-system) and snapshots may share blocks, so deleting a file can free less space than shown.
 
 **Folding and skipping.** Folding affects only the display. Zero-byte folders are hidden by default. With at least three subdirectories, if 40% or more reach 5 MiB, the regular folder table also folds smaller ones. Mixed lists on macOS retain all nonempty subdirectories.
 
@@ -159,7 +160,7 @@ Press `R` in the macOS browser to rescan the current directory and invalidate ca
 | `map -a` | Can reuse a snapshot for the same path for three minutes. Scans again if the snapshot lacks the requested `-t N` or `-v` details |
 | `map -i` | On macOS, lists the starting directory again but may reuse sizes for matching subdirectories from a snapshot up to 24 hours old if it recorded no read errors. Revisiting a folder can reuse results from the current session |
 
-On macOS the snapshot is `spacemap_cache.json` in the user’s private temporary directory. It can contain full paths. `-o` exports text. This version does not support `-j` or `--json`.
+On macOS the snapshot is `spacemap_cache.json` in the user’s private temporary directory. It can contain full paths. Older caches and those using a different size measure are ignored. `-o` exports text. This version does not support `-j` or `--json`.
 
 ## Development and verification
 
@@ -187,7 +188,7 @@ Run from the project root after configuring CMake. Temporary files and a pseudo-
 
 ### Traversal and workers
 
-- **macOS** uses `getattrlistbulk` to read names, types and logical sizes in batches. If the first bulk read fails, it opens a separate directory descriptor for `readdir` and `fstatat`. Long paths can be opened one component at a time with `openat`.
+- **macOS** uses `getattrlistbulk` to read names, types and allocated bytes (`ATTR_FILE_ALLOCSIZE`) in batches. The fallback uses `st_blocks × 512`. If the first bulk read fails, it opens a separate directory descriptor for `readdir` and `fstatat`. Long paths can be opened one component at a time with `openat`.
 - **Windows** tries the MFT fast path at NTFS volume roots for regular reports. The interactive browser can also try it in NTFS subdirectories. Failure falls back to ordinary traversal.
 - **Regular reports** count files at the root first, then distribute immediate subdirectories via an atomic index. Workers traverse subtrees using explicit stacks. Automatic worker counts are limited by the number of immediate subdirectories and capped at 32. Increasing `-w` cannot split a single large subtree across more workers.
 - **Progress** tracks completed immediate subdirectories rather than bytes. The regular report updates progress at most once every 100 ms. The final task wakes the main thread immediately.
