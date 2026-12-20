@@ -65,7 +65,8 @@ struct Terminal {
     }
 };
 
-enum Key { idle = -1, up = 256, down, left, right, other, light_background, dark_background };
+enum Key { idle = -1, up = 256, down, shift_up, shift_down, left, right, other,
+           light_background, dark_background };
 
 int read_byte(int timeout) {
     pollfd input = {STDIN_FILENO, POLLIN, 0};
@@ -135,6 +136,11 @@ int read_key(int timeout) {
         if (params == "27") return 27;
         if (params == "13") return '\r';
         if (params == "127") return 127;
+    }
+    // xterm sends CSI 1;2 A/B for Shift. Some terminals omit the default 1.
+    if (params == "1;2" || params == ";2" || (prefix == 'O' && params == "2")) {
+        if (ch == 'A') return shift_up;
+        if (ch == 'B') return shift_down;
     }
     return ch == 'A' ? up : ch == 'B' ? down : ch == 'C' ? right : ch == 'D' ? left : other;
 }
@@ -520,8 +526,29 @@ struct Browser {
         } else if (!finder.start("/usr/bin/open", "-R", target)) notify(L"Finder failed");
     }
 
+    void move_selection(int direction, int steps) {
+        if ((detail && !detail->ready) || (top && !top->done())) return;
+        int& index = detail ? detail_index : top ? top_selected : selected;
+        int count = detail ? (int)detail->rows.size() : top ? (int)top->top.size() : (int)visible.size();
+        // Count selectable rows only. Draw once, even when jumping across the
+        // Universal section heading or scrolling beyond the viewport.
+        for (int i = 0; i < steps; ++i) {
+            int next = index + direction;
+            if (detail && next == detail->slices) next += direction;
+            if (next < 0 || next >= count) break;
+            index = next;
+        }
+        if (!detail && !top && frame.completed < frame.total_dirs) remember_selection();
+    }
+
     void key(int ch) {
         frame.notice.clear();
+        switch (ch) {
+            case up:         return move_selection(-1, 1);
+            case down:       return move_selection(1, 1);
+            case shift_up:   return move_selection(-1, 5);
+            case shift_down: return move_selection(1, 5);
+        }
         if (ch == left || ch == right) {
             if (detail && detail->history >= 0)
                 show_history(detail->history + (ch == left ? 1 : -1));
@@ -532,10 +559,6 @@ struct Browser {
             if (ch == 'b' || ch == 'B' || ch == 127 || ch == 8) {
                 detail->stop();
                 detail.reset();
-            } else if ((ch == up || ch == down) && detail->ready) {
-                int next = detail_index + (ch == up ? -1 : 1);
-                if (next == detail->slices) next += ch == up ? -1 : 1;
-                if (next >= 0 && next < (int)detail->rows.size()) detail_index = next;
             }
             return;
         }
@@ -544,11 +567,6 @@ struct Browser {
         } else if (ch == 'r' || ch == 'R') {
             if (top) { top->cancel = true; top.reset(); }
             open_dir(path, true);
-        } else if (ch == up || ch == down) {
-            int& index = top ? top_selected : selected;
-            int count = top ? (top->done() ? (int)top->top.size() : 0) : (int)visible.size();
-            index = std::max(0, std::min(count - 1, index + (ch == up ? -1 : 1)));
-            if (!top && frame.completed < frame.total_dirs) remember_selection();
         } else if (top) {
             top->cancel = true;
             top.reset();

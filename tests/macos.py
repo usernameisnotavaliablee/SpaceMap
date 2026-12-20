@@ -15,6 +15,14 @@ import tempfile
 import termios
 import time
 
+SHIFT_UP, SHIFT_DOWN = b"\x1b[1;2A", b"\x1b[1;2B"
+
+
+def selected_names(screen):
+    # In --no-color mode, reverse video marks the selected row.
+    plain = re.sub(rb"\x1b\[(?!7m)[\d;]*m", b"", screen).decode()
+    return [name.strip() for name in re.findall(r"\x1b\[7m│ ([^│]*)│", plain)]
+
 
 def terminal(command, root, env, actions, status=0):
     master, slave = pty.openpty()
@@ -208,6 +216,25 @@ def check(app, tmp):
         (b"\x1b[B\rs", "B.iso"), (b"q", "\x1b[?1049l")])
     terminal([app, "-i"], child, env, [
         (b"", "inner.db"), (b"\r\x7f", "A.app/"), (b"q", "\x1b[?1049l")])
+    # Jump beyond the viewport, clamp at either end, and resume single steps.
+    jumps = tmp / "jumps"
+    for i in range(23):
+        directory = jumps / f"item{i:02}"
+        directory.mkdir(parents=True)
+        (directory / f"file{i:02}").write_bytes(b"x" * (100 - i))
+    terminal([app, "-i"], jumps, env, [
+        (b"", "R: Refresh"), (SHIFT_DOWN * 5 + b"\r", "file22"),
+        (b"\x7f", "R: Refresh"), (SHIFT_DOWN + b"\x1bOB\r", "file06"),
+        (b"\x7f", "R: Refresh"), (SHIFT_DOWN + b"\x1b[A" + SHIFT_UP + b"\r", "file00"),
+        (b"q", "\x1b[?1049l")])
+    files = tmp / "mixed-jump"
+    (files / "folder").mkdir(parents=True)
+    (files / "folder/content").write_bytes(b"x" * 10)
+    for i in range(7):
+        (files / f"f{i}").write_bytes(b"x" * (15 - i))
+    mixed_steps = terminal([app, "-i", "--no-color"], files, env, [
+        (b"", "R: Refresh"), (SHIFT_DOWN + SHIFT_DOWN + SHIFT_UP + SHIFT_UP + b"q", "\x1b[?1049l")])
+    assert selected_names(mixed_steps)[-4:] == ["f5", "f6", "f2", "f0"]
     packages = tmp / "applications"
     contents = packages / "小测试.App" / "Contents"
     for item, amount in [("Resources/bg.png", 45), ("Resources/zh.lproj/a", 125),
@@ -244,6 +271,11 @@ def check(app, tmp):
                           ("Executables", "2.44 KB"), ("Other", "177 B")]:
         assert re.search(label + r"\s*│\s*" + amount, plain)
     assert "3.07 KB total" in plain
+    # Skip the Universal heading in both directions.
+    details = terminal([app, "-i", "--no-color"], packages, env, [
+        (b"", "B: App details"), (b"b", "x86_64"),
+        (b"\x1b[B" + SHIFT_DOWN + SHIFT_UP + b"q", "\x1b[?1049l")])
+    assert selected_names(details)[-3:] == ["Localizations", "arm64", "Localizations"]
     # The bundle panel uses the same exclusions and long-path traversal as
     # the normal directory list, including when the path exceeds PATH_MAX.
     sample = tmp / "bundle"
@@ -355,6 +387,17 @@ def check_browser(app, tmp):
             (key + b"\x1b[B" + key, f"REQUEST {flag} {b}"), (b"q", "\x1b[?1049l")])
         assert screen.count(b"REQUEST") == 2
 
+    # The selected top-file path, not just the highlight, must move by five.
+    jumps = tmp / "top-jumps"
+    jumps.mkdir()
+    for i in range(22):
+        (jumps / f"file{i:02}").write_bytes(b"x" * (100 - i))
+    terminal([app, "-i"], jumps, env, [
+        (b"", "R: Refresh"), (b"t", "Path"), (b"", "file00"),
+        (SHIFT_DOWN * 4 + b"o", f"REQUEST -R {jumps}/file19"),
+        (SHIFT_UP + b"o", f"REQUEST -R {jumps}/file14"),
+        (b"q", "\x1b[?1049l")])
+
     child = targets / "folder"
     child.mkdir()
     def rescan_file():
@@ -380,6 +423,13 @@ def check_browser(app, tmp):
         (b"", "← History"), (left, "+200 B"), (left, "+220 B"), (right, "+200 B"),
         (change_live, "Loading..."), (right, "+200 B"),
         (b"\x7f", "← History"), (left, "+400 B"), (b"q", "\x1b[?1049l")])
+    for i in range(7):
+        directory = tmp / "now" / f"delta{i}"
+        directory.mkdir()
+        (directory / "new").write_bytes(b"x" * (20 - i))
+    history = terminal([app, "-i", "--no-color"], tmp / "now", env, [
+        (b"", "← History"), (left, "recent → now"), (SHIFT_DOWN + SHIFT_UP + b"q", "\x1b[?1049l")])
+    assert selected_names(history)[-2:] == ["delta4/", "[Files here]"]
 
 
 if __name__ == "__main__":

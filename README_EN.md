@@ -91,7 +91,8 @@ The macOS browser needs at least 26 columns and 10 rows. Run `map -i` and select
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move the selection and scroll |
+| `↑` / `↓` | Move one item and scroll as needed |
+| `Shift+↑` / `Shift+↓` | On macOS, move five selectable items, skipping section headings and stopping at either end. The terminal must forward the shortcut |
 | `Enter` | Enter a directory. Files in a mixed list stay closed |
 | `Backspace` | Go to the parent directory, even above the starting folder |
 | `S` | Switch between sorting by size and by name |

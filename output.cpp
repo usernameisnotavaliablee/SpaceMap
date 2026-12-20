@@ -160,6 +160,7 @@ void print_help(std::ostream& out) {
         << "    -h, --help           Show this help\n"
 #ifdef __APPLE__
         << "\n  Interactive keys:\n"
+        << "    Up/Down move one item   Shift+Up/Down move five items\n"
         << "    Enter open   Backspace back   S sort   A all   T top files   Q quit\n"
         << "    Space preview file   O reveal in Finder   Ctrl+C copy path\n"
         << "    R rescan directory   B inspect .app\n"
