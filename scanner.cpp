@@ -230,8 +230,7 @@ void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n
                         FileInfo fi;
                         fi.path = join_path(dir, fd.cFileName);
                         fi.size = fsize;
-                        fi.extension = ext;
-                        result.top_files.push_back(fi);
+                        result.top_files.push_back(std::move(fi));
                         // Only sort when vector is full
                         if ((int)result.top_files.size() == top_n) {
                             std::sort(result.top_files.begin(), result.top_files.end(),
@@ -240,7 +239,6 @@ void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n
                     } else if (fsize > result.top_files.back().size) {
                         result.top_files.back().path = join_path(dir, fd.cFileName);
                         result.top_files.back().size = fsize;
-                        result.top_files.back().extension = ext;
                         // Bubble up to maintain sort order
                         for (int i = (int)result.top_files.size() - 1; i > 0; i--) {
                             if (result.top_files[i].size > result.top_files[i-1].size) {

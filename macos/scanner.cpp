@@ -165,7 +165,7 @@ struct Scan {
             std::pop_heap(top.begin(), top.end(), smaller_first);
             top.pop_back();
         }
-        top.push_back({utf8_to_wstring(base + name), size, {}});
+        top.push_back({utf8_to_wstring(base + name), size});
         std::push_heap(top.begin(), top.end(), smaller_first);
     }
 

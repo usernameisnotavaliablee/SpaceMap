@@ -40,7 +40,6 @@ struct ScanStats {
 struct FileInfo {
     std::wstring path;
     long long size;
-    std::string extension;
 };
 
 struct DirEntry {

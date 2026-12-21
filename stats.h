@@ -8,6 +8,6 @@ std::vector<FileTypeStats> aggregate_file_types(
     const std::vector<ScanResult>& results);
 
 std::vector<FileInfo> merge_top_files(
-    const std::vector<ScanResult>& results, int top_n);
+    std::vector<ScanResult>&& results, int top_n);
 
 #endif

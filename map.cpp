@@ -154,8 +154,7 @@ static void add_file_to_result(ScanResult& result, const std::wstring& dir,
         FileInfo fi;
         fi.path = join_path(dir, name);
         fi.size = fsize;
-        fi.extension = ext;
-        result.top_files.push_back(fi);
+        result.top_files.push_back(std::move(fi));
         if ((int)result.top_files.size() == top_n) {
             std::sort(result.top_files.begin(), result.top_files.end(),
                       [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
@@ -163,7 +162,6 @@ static void add_file_to_result(ScanResult& result, const std::wstring& dir,
     } else if (fsize > result.top_files.back().size) {
         result.top_files.back().path = join_path(dir, name);
         result.top_files.back().size = fsize;
-        result.top_files.back().extension = ext;
         for (int i = (int)result.top_files.size() - 1; i > 0; i--) {
             if (result.top_files[i].size > result.top_files[i - 1].size) {
                 std::swap(result.top_files[i], result.top_files[i - 1]);
@@ -430,7 +428,7 @@ bool load_cache(const std::wstring& cache_path,
         size_pos += 8;
         fi.size = std::stoll(content.substr(size_pos, 32));
 
-        top_files.push_back(fi);
+        top_files.push_back(std::move(fi));
         pos = size_pos + 1;
     }
 
@@ -868,7 +866,7 @@ int main(int argc, char* argv[]) {
         }
     }
     file_types = aggregate_file_types(results);
-    top_files = merge_top_files(results, opts.top_n);
+    top_files = merge_top_files(std::move(results), opts.top_n);
     } // end !mft_used
     } // end !cache_used
 

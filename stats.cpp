@@ -1,6 +1,7 @@
 #include "stats.h"
 #include <algorithm>
 #include <initializer_list>
+#include <iterator>
 
 namespace {
 struct Category {
@@ -71,13 +72,12 @@ std::vector<FileTypeStats> aggregate_file_types(const std::vector<ScanResult>& r
 }
 
 std::vector<FileInfo> merge_top_files(
-    const std::vector<ScanResult>& results, int top_n) {
+    std::vector<ScanResult>&& results, int top_n) {
 
     std::vector<FileInfo> all;
-    for (size_t i = 0; i < results.size(); i++) {
-        for (size_t j = 0; j < results[i].top_files.size(); j++) {
-            all.push_back(results[i].top_files[j]);
-        }
+    for (auto& result : results) {
+        if (all.empty()) all.swap(result.top_files);
+        else std::move(result.top_files.begin(), result.top_files.end(), std::back_inserter(all));
     }
 
     std::sort(all.begin(), all.end(),

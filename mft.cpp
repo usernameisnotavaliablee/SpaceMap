@@ -554,18 +554,16 @@ bool get_dir_size_mft(const std::wstring& root, int top_n, MftScanResult& out) {
 
             if ((int)out.scan.top_files.size() < top_n) {
                 FileInfo fi;
-                fi.path = fpath;
+                fi.path = std::move(fpath);
                 fi.size = it->second.size;
-                fi.extension = ext;
-                out.scan.top_files.push_back(fi);
+                out.scan.top_files.push_back(std::move(fi));
                 if ((int)out.scan.top_files.size() == top_n) {
                     std::sort(out.scan.top_files.begin(), out.scan.top_files.end(),
                               [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
                 }
             } else if (it->second.size > out.scan.top_files.back().size) {
-                out.scan.top_files.back().path = fpath;
+                out.scan.top_files.back().path = std::move(fpath);
                 out.scan.top_files.back().size = it->second.size;
-                out.scan.top_files.back().extension = ext;
                 for (int j = (int)out.scan.top_files.size() - 1; j > 0; j--) {
                     if (out.scan.top_files[j].size > out.scan.top_files[j-1].size)
                         std::swap(out.scan.top_files[j], out.scan.top_files[j-1]);
