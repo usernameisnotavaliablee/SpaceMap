@@ -124,7 +124,7 @@ struct Scan {
         auto& paths = error ? result.error_dirs : result.skipped_dirs;
         if (error) ++result.stats.errors;
         else ++result.stats.skipped;
-        if (paths.size() < ScanResult::MAX_LOGGED_DIRS)
+        if (scope.verbose && paths.size() < ScanResult::MAX_LOGGED_DIRS)
             paths.push_back(utf8_to_wstring(name ? base + name : base.substr(0, base.size() - 1)));
     }
 

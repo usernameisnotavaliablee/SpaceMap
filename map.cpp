@@ -679,7 +679,7 @@ int main(int argc, char* argv[]) {
     }
 
 #else
-    ScanScope scope(opts.apparent_size);
+    ScanScope scope(opts.apparent_size, opts.verbose);
     ScanResult root_files = get_dir_size(scope, target_scan, opts.top_n, &folders);
 #endif
     if (g_interrupted.load()) return 130;

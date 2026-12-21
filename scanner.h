@@ -41,8 +41,8 @@ ScanResult get_dir_size(const std::wstring& root, int top_n);
 std::wstring utf8_to_wstring(const std::string& s);
 // Shared by the workers of a single traversal, never across refreshes or snapshots.
 struct ScanScope {
-    explicit ScanScope(bool apparent) : apparent(apparent) {}
-    const bool apparent;
+    explicit ScanScope(bool apparent, bool verbose = false) : apparent(apparent), verbose(verbose) {}
+    const bool apparent, verbose;
     // Direct files are visited first. Cross-subtree hard links are attributed
     // after the parallel walk, independent of which worker ran first.
     struct Link {
