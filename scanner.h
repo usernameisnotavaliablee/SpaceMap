@@ -88,6 +88,6 @@ bool load_cache(const std::wstring& cache_path,
                 unsigned long long& total_files, unsigned long long& total_dirs,
                 unsigned long long& total_skipped, unsigned long long& total_errors,
                 std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
-                double& elapsed, std::wstring& cached_path, bool apparent_size = false);
+                double& elapsed, const std::wstring& target, int top_n, bool apparent_size = false);
 
 #endif

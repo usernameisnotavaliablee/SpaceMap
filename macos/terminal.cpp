@@ -226,10 +226,9 @@ void restore_sizes(const std::wstring& path, std::vector<DirEntry>& entries, boo
     std::vector<FileInfo> top;
     ScanStats totals;
     double elapsed;
-    std::wstring root;
     if (!load_cache(file, cached, totals.size, totals.files, totals.dirs,
-                    totals.skipped, totals.errors, types, top, elapsed, root, apparent) ||
-        root != path || totals.errors) return; // The cache lacks per-folder error flags.
+                    totals.skipped, totals.errors, types, top, elapsed, path, 0, apparent) ||
+        totals.errors) return; // The cache lacks per-folder error flags.
     std::unordered_map<std::wstring, const DirEntry*> sizes;
     for (const auto& e : cached) sizes.emplace(e.name, &e);
     for (auto& e : entries) {
@@ -255,7 +254,7 @@ struct Scan {
         direct_size = direct.size;
         read_error = direct.errors != 0;
         if (cancel || g_interrupted) return;
-        if (initial) restore_sizes(path, entries, apparent);
+        if (initial && !entries.empty()) restore_sizes(path, entries, apparent);
         history = local_snapshots(path);
         int cached = 0;
         size_t last = 0;

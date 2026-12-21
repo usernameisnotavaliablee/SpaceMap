@@ -282,14 +282,16 @@ bool load_cache(const std::wstring& cache_path,
                        unsigned long long& total_files, unsigned long long& total_dirs,
                        unsigned long long& total_skipped, unsigned long long& total_errors,
                        std::vector<FileTypeStats>& file_types, std::vector<FileInfo>& top_files,
-                       double& elapsed, std::wstring& cached_path, bool apparent_size) try {
+                       double& elapsed, const std::wstring& target, int top_n, bool apparent_size) try {
     std::string path_utf8 = ws2s(cache_path);
     std::ifstream f(path_utf8.c_str());
     if (!f.is_open()) return false;
 
-    // Read the entire file
-    std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    f.close();
+    std::string content;
+    char buffer[32768];
+    while (f.read(buffer, sizeof(buffer))) content.append(buffer, sizeof(buffer));
+    if (!f.eof() || f.bad()) return false;
+    content.append(buffer, f.gcount());
 
     if (content.size() < 2 || content.compare(content.size() - 2, 2, "}\n") != 0)
         return false;
@@ -304,7 +306,7 @@ bool load_cache(const std::wstring& cache_path,
     pos += 9;
     size_t end = cache_string_end(content, pos);
     if (end == std::string::npos) return false;
-    cached_path = utf8_to_wstring(cache_unescape_json(content.substr(pos, end - pos)));
+    if (utf8_to_wstring(cache_unescape_json(content.substr(pos, end - pos))) != target) return false;
 
     // Extract scan_time_seconds
     pos = content.find("\"scan_time_seconds\": ");
@@ -373,7 +375,7 @@ bool load_cache(const std::wstring& cache_path,
         dirs_pos += 8;
         entry.dirs.store(std::stoull(content.substr(dirs_pos, 32)), std::memory_order_relaxed);
 
-        folders.push_back(entry);
+        folders.push_back(std::move(entry));
         pos = dirs_pos + 1;
     }
 
@@ -403,7 +405,7 @@ bool load_cache(const std::wstring& cache_path,
         count_pos += 9;
         ft.count = std::stoull(content.substr(count_pos, 32));
 
-        file_types.push_back(ft);
+        file_types.push_back(std::move(ft));
         pos = count_pos + 1;
     }
 
@@ -420,15 +422,15 @@ bool load_cache(const std::wstring& cache_path,
         size_t path_end = cache_string_end(content, path_pos);
         if (path_end == std::string::npos) break;
 
-        FileInfo fi;
-        fi.path = utf8_to_wstring(cache_unescape_json(content.substr(path_pos, path_end - path_pos)));
-
         size_t size_pos = content.find("\"size\": ", path_end);
         if (size_pos == std::string::npos) break;
         size_pos += 8;
-        fi.size = std::stoll(content.substr(size_pos, 32));
-
-        top_files.push_back(std::move(fi));
+        // Validate the full cache, but only decode paths requested by this report.
+        long long size = std::stoll(content.substr(size_pos, 32));
+        if ((int)top_files.size() < top_n) {
+            auto path = cache_unescape_json(content.substr(path_pos, path_end - path_pos));
+            top_files.push_back({utf8_to_wstring(path), size});
+        }
         pos = size_pos + 1;
     }
 
@@ -636,13 +638,11 @@ int main(int argc, char* argv[]) {
     if (opts.show_all) {
         std::wstring cache_path = get_cache_path();
         if (is_cache_valid(cache_path, 180)) { // 3 minutes
-            std::wstring cached_path;
             if (load_cache(cache_path, folders, total_size, total_files, total_dirs,
-                          total_skipped, total_errors, file_types, top_files, elapsed, cached_path, opts.apparent_size)
-                && cached_path == target_display
+                          total_skipped, total_errors, file_types, top_files, elapsed,
+                          target_display, opts.top_n, opts.apparent_size)
                 && (!opts.verbose || (total_skipped == 0 && total_errors == 0))
                 && top_files.size() >= std::min<unsigned long long>(opts.top_n, total_files)) {
-                if (top_files.size() > (size_t)opts.top_n) top_files.resize(opts.top_n);
                 cache_used = true;
             }
         }

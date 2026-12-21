@@ -166,6 +166,13 @@ def check(app, tmp):
     assert "5 folders" in fresh and ".git" in fresh and "空目录" in fresh
     assert fresh == run("--all", "--top=3")
     assert "Top 5 Largest Files" in run("-a", "--top=10")
+    assert "Top 1 Largest Files" in run("-a", "-t", "1")
+    cached = cache.read_text()
+    assert len(json.loads(cached)["top_files"]) == 5
+    # A bad size past the requested limit must still invalidate the cache.
+    cache.write_text(cached.replace('"size": 4096}', '"size": bad}'))
+    assert "Top 1 Largest Files" in run("-a", "-t", "1")
+    assert len(json.loads(cache.read_text())["top_files"]) == 1
     ordered = run("-a", "--sort=name")
     assert ordered.index(".git") < ordered.index("大目录") and "Top " not in ordered
     output = tmp / "扫描 结果.txt"

@@ -123,23 +123,19 @@ static void populate_entries(TuiState& state, bool load_persistent_cache = false
             unsigned long long cached_total_files = 0, cached_total_dirs = 0;
             unsigned long long cached_total_skipped = 0, cached_total_errors = 0;
             double cached_elapsed = 0;
-            std::wstring cached_path;
             if (load_cache(cache_path, cached_folders, cached_total_size,
                            cached_total_files, cached_total_dirs,
                            cached_total_skipped, cached_total_errors,
                            cached_types, cached_top_files,
-                           cached_elapsed, cached_path)) {
-                // Only use cache if it matches the current path
-                if (cached_path == state.current_path) {
-                    std::lock_guard<std::mutex> lock(state.mtx);
-                    for (size_t ci = 0; ci < cached_folders.size(); ci++) {
-                        ScanResult sr;
-                        sr.stats.size = cached_folders[ci].size.load(std::memory_order_relaxed);
-                        sr.stats.files = cached_folders[ci].files.load(std::memory_order_relaxed);
-                        sr.stats.dirs = cached_folders[ci].dirs.load(std::memory_order_relaxed);
-                        std::wstring full_key = join_path(state.current_path, cached_folders[ci].name.c_str());
-                        state.scan_cache[full_key] = sr;
-                    }
+                           cached_elapsed, state.current_path, 0)) {
+                std::lock_guard<std::mutex> lock(state.mtx);
+                for (size_t ci = 0; ci < cached_folders.size(); ci++) {
+                    ScanResult sr;
+                    sr.stats.size = cached_folders[ci].size.load(std::memory_order_relaxed);
+                    sr.stats.files = cached_folders[ci].files.load(std::memory_order_relaxed);
+                    sr.stats.dirs = cached_folders[ci].dirs.load(std::memory_order_relaxed);
+                    std::wstring full_key = join_path(state.current_path, cached_folders[ci].name.c_str());
+                    state.scan_cache[full_key] = sr;
                 }
             }
         }
