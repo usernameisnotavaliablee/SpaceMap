@@ -306,7 +306,9 @@ struct Browser {
     std::wstring path, trail, reselect;
     bool reselect_file = false;
     SystemAction preview, finder;
-    std::vector<DirEntry> visible;
+    // The scan owns the rows. Sort pointers without copying names on each refresh.
+    std::vector<const DirEntry*> visible;
+    DirEntry pinned_file;
     TuiState frame;
     int selected = 0, scroll = 0, top_selected = 0, top_scroll = 0;
     int width = 0, height = 0;
@@ -341,8 +343,8 @@ struct Browser {
 
     void remember_selection() {
         if (visible.empty()) return;
-        reselect = visible[selected].name;
-        reselect_file = visible[selected].is_file;
+        reselect = visible[selected]->name;
+        reselect_file = visible[selected]->is_file;
     }
 
     void open_dir(std::wstring target, bool fresh = false) {
@@ -408,11 +410,11 @@ struct Browser {
     }
 
     void show_app() {
-        if (visible.empty() || visible[selected].is_file || !app_name(visible[selected].name))
+        if (visible.empty() || visible[selected]->is_file || !app_name(visible[selected]->name))
             return notify(L"Select an .app folder");
         auto job = std::make_shared<Detail>();
         job->apparent_size = opts.apparent_size;
-        job->path = join_path(path, visible[selected].name.c_str());
+        job->path = join_path(path, visible[selected]->name.c_str());
         detail = job;
         detail_index = detail_scroll = 0;
         dispatch_group_async(work, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -466,36 +468,43 @@ struct Browser {
                               frame.file_count ? 1 : fold_threshold(current->entries);
         visible.clear();
         visible.reserve(current->entries.size() + frame.file_count);
+        frame.max_size = 1;
+        auto show = [&](const DirEntry& entry) {
+            visible.push_back(&entry);
+            frame.max_size = std::max(frame.max_size, entry.size.load(std::memory_order_relaxed));
+        };
         auto remembered = [&](const DirEntry& entry) {
             return !reselect.empty() && entry.is_file == reselect_file && entry.name == reselect;
         };
         for (const auto& entry : current->entries) {
-            if (entry.size >= threshold || entry.partial || remembered(entry)) visible.push_back(entry);
+            if (entry.size >= threshold || entry.partial || remembered(entry)) show(entry);
         }
         auto& files = current->direct_files;
         if (mixed) {
-            visible.insert(visible.end(), files.begin(), files.end());
+            for (const auto& file : files) show(file);
         } else {
             // R already knows the direct files before subtrees finish. Keep
             // the selected one actionable even if the new split would hide it.
             if (reselect_file && !reselect.empty()) {
                 auto it = std::find_if(files.begin(), files.end(), remembered);
                 if (it != files.end()) {
-                    visible.push_back(*it);
+                    pinned_file = *it; // The direct file list is released below.
+                    show(pinned_file);
                     frame.file_count = 1;
                 }
             }
             if (finished) std::vector<DirEntry>().swap(files);
         }
         if (finished || !by_size) {
-            std::sort(visible.begin(), visible.end(), [&](const DirEntry& a, const DirEntry& b) {
-                if (by_size && a.size != b.size) return a.size > b.size;
-                return a.name < b.name;
+            std::sort(visible.begin(), visible.end(), [&](const DirEntry* a, const DirEntry* b) {
+                if (by_size && a->size != b->size) return a->size > b->size;
+                return a->name < b->name;
             });
         }
         selected = std::max(0, std::min(selected, (int)visible.size() - 1));
         if (!reselect.empty()) {
-            auto it = std::find_if(visible.begin(), visible.end(), remembered);
+            auto it = std::find_if(visible.begin(), visible.end(),
+                                   [&](const DirEntry* e) { return remembered(*e); });
             if (it != visible.end()) selected = (int)(it - visible.begin());
             if (finished) reselect.clear();
         }
@@ -510,14 +519,13 @@ struct Browser {
         }
         static const std::vector<FileInfo> empty;
         if (detail) {
-            static const std::vector<DirEntry> blank;
             TuiState panel = frame;
             panel.detail = detail.get();
             panel.partial = panel.unreadable = false;
             panel.total_size = loading ? 0 : detail->total;
             panel.file_count = 0;
             tui_render_vt(panel, width, height, detail_index, detail_scroll, breadcrumb(detail->path),
-                          false, false, loading, loading ? blank : detail->rows, empty);
+                          false, false, loading, visible, empty);
             frame.redraw = false;
             return;
         }
@@ -539,13 +547,13 @@ struct Browser {
         if (top) {
             if (top->done() && !top->top.empty()) target = top->top[top_selected].path;
         } else if (!visible.empty()) {
-            target = join_path(path, visible[selected].name.c_str());
+            target = join_path(path, visible[selected]->name.c_str());
         }
         if (target.empty()) return notify(L"No selection");
         if (ch == 3) {
             notify(copy_path(target) ? L"Copied  " + display_text(target) : L"Copy failed");
         } else if (ch == ' ') {
-            if (!top && !visible[selected].is_file) return notify(L"Select a file");
+            if (!top && !visible[selected]->is_file) return notify(L"Select a file");
             if (!preview.start("/usr/bin/qlmanage", "-p", target, true)) notify(L"Preview failed");
         } else if (!finder.start("/usr/bin/open", "-R", target)) notify(L"Finder failed");
     }
@@ -595,8 +603,8 @@ struct Browser {
             top->cancel = true;
             top.reset();
         } else if (ch == '\r' || ch == '\n') {
-            if (!visible.empty() && !visible[selected].is_file)
-                open_dir(join_path(path, visible[selected].name.c_str()));
+            if (!visible.empty() && !visible[selected]->is_file)
+                open_dir(join_path(path, visible[selected]->name.c_str()));
         } else if (ch == 127 || ch == 8) {
             if (path != L"/") open_dir(path.substr(0, std::max<size_t>(1, path.rfind(L'/'))));
         } else if (ch == 's' || ch == 'S' || ch == 'a' || ch == 'A') {

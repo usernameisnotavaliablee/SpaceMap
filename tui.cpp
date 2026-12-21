@@ -545,7 +545,11 @@ void tui_render_vt(TuiState& state, int w, int h,
     int selected_index, int& scroll_offset,
     const std::wstring& breadcrumb,
     bool show_top_files, bool is_scanning, bool is_top_loading,
+#ifdef __APPLE__
+    const std::vector<const DirEntry*>& entries_copy,
+#else
     const std::vector<DirEntry>& entries_copy,
+#endif
     const std::vector<FileInfo>& top_files_copy) {
 
     static const Palette dark(Background::Dark);
@@ -616,8 +620,12 @@ void tui_render_vt(TuiState& state, int w, int h,
     long long total_size = state.total_size;
     int scanned_count = state.completed;
     int total_dirs = state.total_dirs;
-    for (const auto& e : entries_copy)
-        max_size = std::max(max_size, e.size.load(std::memory_order_relaxed));
+    max_size = state.max_size;
+    if (state.detail && !is_top_loading) {
+        max_size = 1;
+        for (const auto& e : state.detail->rows)
+            max_size = std::max(max_size, e.size.load(std::memory_order_relaxed));
+    }
 #endif
     std::string tss = fmt_size(total_size);
     std::wstring total_str(tss.begin(), tss.end());
@@ -698,6 +706,9 @@ void tui_render_vt(TuiState& state, int w, int h,
     const bool show_progress = is_scanning && total_dirs > 0;
     const int rows = std::max(1, h - 8 - (show_progress ? 1 : 0));
     int item_count = show_top_files ? (int)top_files_copy.size() : (int)entries_copy.size();
+#ifdef __APPLE__
+    if (state.detail) item_count = is_top_loading ? 0 : (int)state.detail->rows.size();
+#endif
     scroll_offset = std::min(scroll_offset, std::max(0, item_count - rows));
     if (selected_index < scroll_offset) scroll_offset = selected_index;
     if (selected_index >= scroll_offset + rows) scroll_offset = selected_index - rows + 1;
@@ -839,7 +850,7 @@ void tui_render_vt(TuiState& state, int w, int h,
     for (int i = 0; i < rows; i++) {
         std::wstring line;
         int idx = scroll_offset + i;
-        if (idx >= (int)entries_copy.size()) {
+        if (idx >= item_count) {
             line += colors.border + L"\u2502";
             repeat_w(line, L' ', w - 2);
             line += L"\u2502";
@@ -847,7 +858,11 @@ void tui_render_vt(TuiState& state, int w, int h,
             continue;
         }
 
+#ifdef __APPLE__
+        const DirEntry& e = state.detail ? state.detail->rows[idx] : *entries_copy[idx];
+#else
         const DirEntry& e = entries_copy[idx];
+#endif
         long long e_size = e.size.load(std::memory_order_relaxed);
         bool is_sel = (idx == selected_index);
 #ifdef __APPLE__
@@ -966,8 +981,8 @@ void tui_render_vt(TuiState& state, int w, int h,
                  : w >= 47 ? L"Q Quit  T Back  Space View  O Find  ^C Copy"
                            : L"Q|T|Space|O|^C";
         } else if (!is_scanning) {
-            bool file = !entries_copy.empty() && entries_copy[selected_index].is_file;
-            bool app = !entries_copy.empty() && !file && app_name(entries_copy[selected_index].name);
+            bool file = !entries_copy.empty() && entries_copy[selected_index]->is_file;
+            bool app = !entries_copy.empty() && !file && app_name(entries_copy[selected_index]->name);
             std::wstring action = file ? L"Space: Preview" : app ? L"B: App details" : L"Enter: Open";
             hint = L"Q: Quit  " + action + L"  ⌫: Back  S: Sort  A: All  T: Top  R: Refresh  O: Finder  Ctrl+C: Copy";
             if (display_width(hint) > w - 4)
