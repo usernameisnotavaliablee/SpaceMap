@@ -146,11 +146,8 @@ int worker_count_for(int total_count, int requested_workers) {
 
 #ifdef _WIN32
 // Extract extension from wide filename without converting entire string
-static std::string get_extension(const wchar_t* name) {
-    const wchar_t* dot = NULL;
-    for (const wchar_t* p = name; *p; p++) {
-        if (*p == L'.') dot = p;
-    }
+std::string get_extension(const wchar_t* name) {
+    const wchar_t* dot = std::wcsrchr(name, L'.');
     if (!dot || dot == name) return "";
 
     // Fast path: all ASCII (covers 99.9%+ of real extensions)
@@ -181,6 +178,15 @@ static std::string get_extension(const wchar_t* name) {
         if (buf[i] >= 'A' && buf[i] <= 'Z') buf[i] += 32;
     }
     return std::string(buf);
+}
+
+void add_file_to_result(ScanResult& result, const std::wstring& dir,
+                        const wchar_t* name, long long size, int top_n) {
+    ++result.stats.files;
+    result.stats.size += size;
+    std::string ext = get_extension(name);
+    if (!ext.empty()) result.count_type(ext, size);
+    track_top_file(result.top_files, top_n, size, [&] { return join_path(dir, name); });
 }
 
 void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
@@ -216,39 +222,8 @@ void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n
                 }
                 stack.push_back(join_path(dir, fd.cFileName));
             } else {
-                result.stats.files++;
-                long long fsize = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-                result.stats.size += fsize;
-
-                // Extract extension directly from wchar_t
-                std::string ext = get_extension(fd.cFileName);
-                if (!ext.empty()) result.count_type(ext, fsize);
-
-                // Track top files - only sort when needed
-                if (top_n > 0) {
-                    if ((int)result.top_files.size() < top_n) {
-                        FileInfo fi;
-                        fi.path = join_path(dir, fd.cFileName);
-                        fi.size = fsize;
-                        result.top_files.push_back(std::move(fi));
-                        // Only sort when vector is full
-                        if ((int)result.top_files.size() == top_n) {
-                            std::sort(result.top_files.begin(), result.top_files.end(),
-                                      [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
-                        }
-                    } else if (fsize > result.top_files.back().size) {
-                        result.top_files.back().path = join_path(dir, fd.cFileName);
-                        result.top_files.back().size = fsize;
-                        // Bubble up to maintain sort order
-                        for (int i = (int)result.top_files.size() - 1; i > 0; i--) {
-                            if (result.top_files[i].size > result.top_files[i-1].size) {
-                                std::swap(result.top_files[i], result.top_files[i-1]);
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                }
+                long long size = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                add_file_to_result(result, dir, fd.cFileName, size, top_n);
             }
         } while (FindNextFileW(h, &fd));
 

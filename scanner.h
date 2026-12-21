@@ -28,6 +28,9 @@ std::wstring fit_columns(const std::wstring& text, int columns, bool keep_end = 
 int worker_count_for(int total_count, int requested_workers);
 
 #ifdef _WIN32
+std::string get_extension(const wchar_t* name);
+void add_file_to_result(ScanResult& result, const std::wstring& dir,
+                        const wchar_t* name, long long size, int top_n);
 void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n);
 std::wstring search_pattern(const std::wstring& dir);
 std::wstring to_extended_path(const std::wstring& path);

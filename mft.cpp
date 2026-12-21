@@ -129,42 +129,6 @@ static long long parse_mft_data_size(const BYTE* rec_buf, DWORD bytes_read) {
     return -1;
 }
 
-// Extract extension from wide filename (fast ASCII path)
-static std::string mft_get_ext(const wchar_t* name) {
-    const wchar_t* dot = NULL;
-    for (const wchar_t* p = name; *p; p++) {
-        if (*p == L'.') dot = p;
-    }
-    if (!dot || dot == name) return "";
-
-    bool all_ascii = true;
-    int len = 0;
-    for (const wchar_t* p = dot; *p; p++) {
-        if (*p > 127) { all_ascii = false; break; }
-        len++;
-    }
-
-    if (all_ascii && len < 16) {
-        char buf[16];
-        for (int i = 0; i < len; i++) {
-            char c = (char)dot[i];
-            buf[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c;
-        }
-        buf[len] = 0;
-        return std::string(buf);
-    }
-    // Slow path: non-ASCII extension (rare)
-    int wlen = (int)wcslen(dot);
-    char buf[32];
-    int n = WideCharToMultiByte(CP_UTF8, 0, dot, wlen, buf, sizeof(buf) - 1, NULL, NULL);
-    if (n <= 0) return "";
-    buf[n] = 0;
-    for (int i = 0; i < n; i++) {
-        if (buf[i] >= 'A' && buf[i] <= 'Z') buf[i] += 32;
-    }
-    return std::string(buf);
-}
-
 struct MftFileEntry {
     DWORDLONG parent_ref;
     std::wstring name;
@@ -539,38 +503,12 @@ bool get_dir_size_mft(const std::wstring& root, int top_n, MftScanResult& out) {
             }
         }
 
-        std::string ext = mft_get_ext(it->second.name.c_str());
+        std::string ext = get_extension(it->second.name.c_str());
         if (!ext.empty()) out.scan.count_type(ext, it->second.size);
-
-        // Top files with insertion sort
-        if (top_n > 0) {
-            std::wstring fpath;
-            std::unordered_map<DWORDLONG, std::wstring>::iterator dpath = path_cache.find(it->second.parent_ref);
-            if (dpath != path_cache.end()) {
-                fpath = dpath->second + L"\\" + it->second.name;
-            } else {
-                fpath = it->second.name;
-            }
-
-            if ((int)out.scan.top_files.size() < top_n) {
-                FileInfo fi;
-                fi.path = std::move(fpath);
-                fi.size = it->second.size;
-                out.scan.top_files.push_back(std::move(fi));
-                if ((int)out.scan.top_files.size() == top_n) {
-                    std::sort(out.scan.top_files.begin(), out.scan.top_files.end(),
-                              [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
-                }
-            } else if (it->second.size > out.scan.top_files.back().size) {
-                out.scan.top_files.back().path = std::move(fpath);
-                out.scan.top_files.back().size = it->second.size;
-                for (int j = (int)out.scan.top_files.size() - 1; j > 0; j--) {
-                    if (out.scan.top_files[j].size > out.scan.top_files[j-1].size)
-                        std::swap(out.scan.top_files[j], out.scan.top_files[j-1]);
-                    else break;
-                }
-            }
-        }
+        track_top_file(out.scan.top_files, top_n, it->second.size, [&] {
+            auto parent = path_cache.find(it->second.parent_ref);
+            return parent == path_cache.end() ? it->second.name : parent->second + L"\\" + it->second.name;
+        });
     }
 
     return true;

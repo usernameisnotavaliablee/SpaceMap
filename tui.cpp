@@ -1354,24 +1354,9 @@ void tui_run(const std::wstring& initial_path, int top_n) {
                                             stk.push_back(join_path(dir, fd.cFileName));
                                         } else {
                                             long long fsize = ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
-                                            if ((int)local_list.size() < top_n) {
-                                                FileInfo fi;
-                                                fi.path = join_path(dir, fd.cFileName);
-                                                fi.size = fsize;
-                                                local_list.push_back(fi);
-                                                if ((int)local_list.size() == top_n) {
-                                                    std::sort(local_list.begin(), local_list.end(),
-                                                              [](const FileInfo& a, const FileInfo& b) { return a.size > b.size; });
-                                                }
-                                            } else if (fsize > local_list.back().size) {
-                                                local_list.back().path = join_path(dir, fd.cFileName);
-                                                local_list.back().size = fsize;
-                                                for (int j = (int)local_list.size() - 1; j > 0; j--) {
-                                                    if (local_list[j].size > local_list[j-1].size)
-                                                        std::swap(local_list[j], local_list[j-1]);
-                                                    else break;
-                                                }
-                                            }
+                                            track_top_file(local_list, top_n, fsize, [&] {
+                                                return join_path(dir, fd.cFileName);
+                                            });
                                         }
                                     } while (FindNextFileW(h, &fd));
                                     FindClose(h);
