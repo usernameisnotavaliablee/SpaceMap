@@ -7,7 +7,7 @@
 
 // Full MFT scan result including per-subdirectory breakdown
 struct MftScanResult {
-    ScanResult scan;               // totals, ext_sizes, top_files
+    ScanResult scan;               // totals, file_types, top_files
     std::vector<DirEntry> folders; // immediate children of scan root with sizes
 };
 

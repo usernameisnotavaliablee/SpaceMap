@@ -156,8 +156,7 @@ struct Scan {
             const char* dot = strrchr(name, '.');
             std::string ext = dot && dot != name ? dot : "";
             for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-            result.ext_sizes[ext] += size;
-            ++result.ext_counts[ext];
+            result.count_type(ext, size);
         }
         if (top_n <= 0) return;
         auto& top = result.top_files;

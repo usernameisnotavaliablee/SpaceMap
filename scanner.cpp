@@ -184,9 +184,6 @@ static std::string get_extension(const wchar_t* name) {
 }
 
 void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n) {
-    auto& ext_sizes = result.ext_sizes;
-    auto& ext_counts = result.ext_counts;
-
     std::vector<std::wstring> stack;
     stack.reserve(256);
     stack.push_back(root);
@@ -225,10 +222,7 @@ void accumulate_dir_size(ScanResult& result, const std::wstring& root, int top_n
 
                 // Extract extension directly from wchar_t
                 std::string ext = get_extension(fd.cFileName);
-                if (!ext.empty()) {
-                    ext_sizes[ext] += fsize;
-                    ext_counts[ext]++;
-                }
+                if (!ext.empty()) result.count_type(ext, fsize);
 
                 // Track top files - only sort when needed
                 if (top_n > 0) {

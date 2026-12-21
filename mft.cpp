@@ -516,9 +516,6 @@ bool get_dir_size_mft(const std::wstring& root, int top_n, MftScanResult& out) {
     }
 
     // Aggregate totals, file extensions and top files from visible files only.
-    std::unordered_map<std::string, long long> ext_sizes;
-    std::unordered_map<std::string, unsigned long long> ext_counts;
-
     for (auto it = entries.begin(); it != entries.end(); ++it) {
         if (it->second.is_dir) continue;
         if (it->second.file_attr & FILE_ATTRIBUTE_REPARSE_POINT) continue;  // ②
@@ -543,10 +540,7 @@ bool get_dir_size_mft(const std::wstring& root, int top_n, MftScanResult& out) {
         }
 
         std::string ext = mft_get_ext(it->second.name.c_str());
-        if (!ext.empty()) {
-            ext_sizes[ext] += it->second.size;
-            ext_counts[ext]++;
-        }
+        if (!ext.empty()) out.scan.count_type(ext, it->second.size);
 
         // Top files with insertion sort
         if (top_n > 0) {
@@ -580,9 +574,6 @@ bool get_dir_size_mft(const std::wstring& root, int top_n, MftScanResult& out) {
             }
         }
     }
-
-    out.scan.ext_sizes = std::move(ext_sizes);
-    out.scan.ext_counts = std::move(ext_counts);
 
     return true;
 }

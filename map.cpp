@@ -146,10 +146,7 @@ static void add_file_to_result(ScanResult& result, const std::wstring& dir,
     result.stats.size += fsize;
 
     std::string ext = get_extension_fast(name);
-    if (!ext.empty()) {
-        result.ext_sizes[ext] += fsize;
-        result.ext_counts[ext]++;
-    }
+    if (!ext.empty()) result.count_type(ext, fsize);
 
     if (top_n <= 0) return;
 
@@ -709,7 +706,6 @@ int main(int argc, char* argv[]) {
                 folders = std::move(mft_out.folders);
                 top_files = std::move(mft_out.scan.top_files);
 
-                // Build file_types from ext_sizes/ext_counts
                 std::vector<ScanResult> single_result;
                 single_result.push_back(std::move(mft_out.scan));
                 file_types = aggregate_file_types(single_result);

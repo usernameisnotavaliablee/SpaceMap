@@ -154,7 +154,9 @@ def check(app, tmp):
     assert "Top " not in report and ".git" not in report
     snapshot = json.loads(cache.read_text())
     assert snapshot["total"] == dict(size=sum(sizes.values()), files=5, dirs=7, skipped=2, errors=0)
-    assert sum(t["size"] for t in snapshot["file_types"]) == sum(sizes.values())
+    assert {t["category"]: (t["size"], t["count"]) for t in snapshot["file_types"]} == {
+        "Video": (12*mib, 1), "Archive": (7*mib, 1), "Other": (4096, 1),
+        "Document": (8192, 1), "Code": (16384, 1)}
     assert cache.stat().st_mode & 0o077 == 0
 
     verbose = run("-w", "1", "-v", "-t", "3")

@@ -1,80 +1,67 @@
 #include "stats.h"
 #include <algorithm>
+#include <initializer_list>
 
-std::string categorize_extension(const std::string& ext) {
-    if (ext == ".mp4" || ext == ".mkv" || ext == ".avi" || ext == ".mov" ||
-        ext == ".wmv" || ext == ".flv" || ext == ".webm" || ext == ".m4v" ||
-        ext == ".mpg" || ext == ".mpeg")
-        return "Video";
-    if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".gif" ||
-        ext == ".bmp" || ext == ".svg" || ext == ".webp" || ext == ".ico" ||
-        ext == ".tiff" || ext == ".heic" || ext == ".heif" || ext == ".avif")
-        return "Image";
-    if (ext == ".mp3" || ext == ".wav" || ext == ".flac" || ext == ".aac" ||
-        ext == ".ogg" || ext == ".wma" || ext == ".m4a")
-        return "Audio";
-    if (ext == ".pdf" || ext == ".doc" || ext == ".docx" || ext == ".xls" ||
-        ext == ".xlsx" || ext == ".ppt" || ext == ".pptx" || ext == ".txt" ||
-        ext == ".rtf" || ext == ".odt" || ext == ".csv" || ext == ".log" ||
-        ext == ".ini" || ext == ".cfg" || ext == ".env" || ext == ".conf" ||
-        ext == ".properties" || ext == ".rst")
-        return "Document";
-    if (ext == ".zip" || ext == ".rar" || ext == ".7z" || ext == ".tar" ||
-        ext == ".gz" || ext == ".bz2" || ext == ".xz" || ext == ".iso" || ext == ".cab" ||
-        ext == ".img" || ext == ".vmdk" || ext == ".vhd" || ext == ".vhdx" ||
-        ext == ".lz" || ext == ".lz4" || ext == ".zst")
-        return "Archive";
-    if (ext == ".cpp" || ext == ".h" || ext == ".c" || ext == ".py" ||
-        ext == ".js" || ext == ".ts" || ext == ".java" || ext == ".cs" ||
-        ext == ".go" || ext == ".rs" || ext == ".html" || ext == ".css" ||
-        ext == ".json" || ext == ".xml" || ext == ".yaml" || ext == ".yml" || ext == ".toml" ||
-        ext == ".gradle" || ext == ".lock" ||
-        ext == ".md" || ext == ".sh" || ext == ".rb" || ext == ".php" ||
-        ext == ".swift" || ext == ".kt" || ext == ".dart" || ext == ".vue" ||
-        ext == ".tsx" || ext == ".jsx" || ext == ".lua" || ext == ".r" ||
-        ext == ".pl" || ext == ".scala" || ext == ".groovy" ||
-        ext == ".sln" || ext == ".csproj" || ext == ".vcxproj" || ext == ".cmake" ||
-        ext == ".wasm" || ext == ".sql")
-        return "Code";
-    if (ext == ".exe" || ext == ".dll" || ext == ".sys" || ext == ".msi" ||
-        ext == ".bat" || ext == ".cmd")
-        return "Executable";
-    if (ext == ".db" || ext == ".sqlite" || ext == ".sqlite3" ||
-        ext == ".mdb" || ext == ".accdb")
-        return "Database";
-    if (ext == ".ttf" || ext == ".otf" || ext == ".woff" || ext == ".woff2" || ext == ".eot")
-        return "Font";
-    if (ext == ".psd" || ext == ".ai" || ext == ".sketch" || ext == ".fig" ||
-        ext == ".xcf" || ext == ".indd")
-        return "Design";
-    return "Other";
+namespace {
+struct Category {
+    const char* name;
+    std::initializer_list<const char*> extensions;
+};
+
+// Alphabetical order preserves the input order for equal-size categories.
+const Category categories[] = {
+    {"Archive", {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".cab", ".img",
+                  ".vmdk", ".vhd", ".vhdx", ".lz", ".lz4", ".zst"}},
+    {"Audio", {".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a"}},
+    {"Code", {".cpp", ".h", ".c", ".py", ".js", ".ts", ".java", ".cs", ".go", ".rs", ".html",
+               ".css", ".json", ".xml", ".yaml", ".yml", ".toml", ".gradle", ".lock", ".md",
+               ".sh", ".rb", ".php", ".swift", ".kt", ".dart", ".vue", ".tsx", ".jsx", ".lua",
+               ".r", ".pl", ".scala", ".groovy", ".sln", ".csproj", ".vcxproj", ".cmake", ".wasm",
+               ".sql"}},
+    {"Database", {".db", ".sqlite", ".sqlite3", ".mdb", ".accdb"}},
+    {"Design", {".psd", ".ai", ".sketch", ".fig", ".xcf", ".indd"}},
+    {"Document", {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".rtf",
+                   ".odt", ".csv", ".log", ".ini", ".cfg", ".env", ".conf", ".properties",
+                   ".rst"}},
+    {"Executable", {".exe", ".dll", ".sys", ".msi", ".bat", ".cmd"}},
+    {"Font", {".ttf", ".otf", ".woff", ".woff2", ".eot"}},
+    {"Image", {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp", ".ico", ".tiff", ".heic",
+                ".heif", ".avif"}},
+    {"Other", {""}},
+    {"Video", {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg"}},
+};
+const size_t category_count = sizeof(categories) / sizeof(categories[0]);
 }
 
-std::vector<FileTypeStats> aggregate_file_types(
-    const std::vector<ScanResult>& results) {
+// One lookup per file, with bounded storage even for millions of unique suffixes.
+void ScanResult::count_type(const std::string& ext, long long size) {
+    static const auto index = [] {
+        std::unordered_map<std::string, size_t> table;
+        for (size_t i = 0; i < category_count; ++i)
+            for (auto suffix : categories[i].extensions) table.emplace(suffix, i);
+        return table;
+    }();
+    static const size_t other = index.at("");
+    if (file_types.empty()) file_types.resize(category_count);
+    auto it = index.find(ext);
+    auto& type = file_types[it == index.end() ? other : it->second];
+    type.total_size += size;
+    ++type.count;
+}
 
-    std::map<std::string, long long> cat_sizes;
-    std::map<std::string, unsigned long long> cat_counts;
-
-    for (size_t i = 0; i < results.size(); i++) {
-        for (auto it = results[i].ext_sizes.begin(); it != results[i].ext_sizes.end(); ++it) {
-            std::string cat = categorize_extension(it->first);
-            cat_sizes[cat] += it->second;
-        }
-        for (auto it2 = results[i].ext_counts.begin(); it2 != results[i].ext_counts.end(); ++it2) {
-            std::string cat = categorize_extension(it2->first);
-            cat_counts[cat] += it2->second;
-        }
-    }
-
+std::vector<FileTypeStats> aggregate_file_types(const std::vector<ScanResult>& results) {
     std::vector<FileTypeStats> types;
-    std::map<std::string, long long>::const_iterator it;
-    for (it = cat_sizes.begin(); it != cat_sizes.end(); ++it) {
-        FileTypeStats ft;
-        ft.category = it->first;
-        ft.total_size = it->second;
-        ft.count = cat_counts[it->first];
-        types.push_back(ft);
+    for (size_t i = 0; i < category_count; ++i) {
+        FileTypeStats type;
+        for (const auto& result : results) {
+            if (result.file_types.empty()) continue;
+            type.total_size += result.file_types[i].total_size;
+            type.count += result.file_types[i].count;
+        }
+        if (type.count) {
+            type.category = categories[i].name;
+            types.push_back(std::move(type));
+        }
     }
 
     std::sort(types.begin(), types.end(),

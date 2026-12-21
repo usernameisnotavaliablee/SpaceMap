@@ -80,11 +80,17 @@ struct DirEntry {
     }
 };
 
+struct FileTypeStats {
+    std::string category;
+    long long total_size = 0;
+    unsigned long long count = 0;
+};
+
 struct ScanResult {
     ScanStats stats;
     std::vector<FileInfo> top_files;
-    std::unordered_map<std::string, long long> ext_sizes;
-    std::unordered_map<std::string, unsigned long long> ext_counts;
+    std::vector<FileTypeStats> file_types;
+    void count_type(const std::string& ext, long long size);
     std::vector<std::wstring> skipped_dirs;
     std::vector<std::wstring> error_dirs;
 
