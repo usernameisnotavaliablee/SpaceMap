@@ -3,7 +3,7 @@
 [**English**](./README_EN.md) | **中文**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010+-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+![License](https://img.shields.io/badge/license-MITNC--1.0-red)
 ![C++](https://img.shields.io/badge/C%2B%2B-11-orange)
 ![Code Size](https://img.shields.io/badge/code--size-142%20KB-orange)
 
@@ -54,7 +54,7 @@ map -i           # 进入TUI交互模式（像 ncdu 一样浏览）
 
 ||SpaceMap|WinDirStat|TreeSize Free|du (GNU)|
 |-|-|-|-|-|
-|价格|免费开源（MIT）|免费|免费（功能受限）|免费|
+|价格|免费，源码可见（MITNC-1.0）|免费|免费（功能受限）|免费|
 |启动速度|即时|慢（需扫描）|较快|即时|
 |颜色/图表|渐变 + █ 柱状图|有，但 GUI|有，但 GUI|无|
 |交互模式|有（TUI）|有（GUI）|有（GUI）|无|
@@ -546,5 +546,5 @@ while (parent >= 0) {
 
 ## 许可证
 
-MIT License
+MITNC-1.0 License
 

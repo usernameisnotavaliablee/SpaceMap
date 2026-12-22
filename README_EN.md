@@ -3,7 +3,7 @@
 [English](./README_EN.md) | [**中文**](./README.md)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010+-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+![License](https://img.shields.io/badge/license-MITNC--1.0-red)
 ![C++](https://img.shields.io/badge/C%2B%2B-11-orange)
 ![Code Size](https://img.shields.io/badge/code--size-142%20KB-orange)
 
@@ -81,7 +81,7 @@ map -i           # Interactive mode (browse like ncdu)
 
 ||SpaceMap|WinDirStat|TreeSize Free|du (GNU)|
 |-|-|-|-|-|
-|Price|Free & open-source (MIT)|Free|Free (limited features)|Free|
+|Price|Free, source-available (MITNC-1.0)|Free|Free (limited features)|Free|
 |Startup|Instant|Slow (scans first)|Fast-ish|Instant|
 |Colors/Charts|Gradient + █ bars|Yes, but GUI|Yes, but GUI|None|
 |Interactive|Yes (TUI)|Yes (GUI)|Yes (GUI)|None|
@@ -574,4 +574,4 @@ Compatible with C++11. Does NOT use:
 
 ## License
 
-MIT License
+MITNC-1.0 License
